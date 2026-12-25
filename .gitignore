@@ -1,0 +1,29 @@
+# 비밀: API 키가 들어 있다 (.env.example 만 올린다)
+.env
+.env.*
+!.env.example
+keys.json
+keys.json.tmp
+
+# 기록: 조회한 IP가 남는 파일
+*.log
+*.log.*
+cache.sqlite
+cache.sqlite.v1.bak
+cache.sqlite-journal
+cache.sqlite-wal
+cache.sqlite-shm
+ratelimit.json
+ratelimit.json.tmp
+
+# 생성물
+.venv/
+.venv*/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# OS · 편집기
+.DS_Store
+.idea/
+.vscode/

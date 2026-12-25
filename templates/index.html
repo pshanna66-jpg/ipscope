@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="ipscope-token" content="{{ token }}">
+  <meta name="ipscope-entry" content="{{ entry }}">
+  <title>IPScope</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body data-view="home">
+  <header class="topbar">
+    <h1><button id="home-button" type="button" class="home-button" title="첫 화면으로 돌아가기">IPScope</button></h1>
+    <form id="lookup-form" class="querybar" autocomplete="off" novalidate>
+      <label class="sr-only" for="ip-input">IP 주소</label>
+      <input id="ip-input" name="ip" type="text" maxlength="4000" spellcheck="false"
+             autocapitalize="off" autocorrect="off" placeholder="IP 주소 (예: 8.8.8.8) — 여러 개는 쉼표·공백·줄바꿈으로 구분" autofocus>
+      <button id="lookup-button" type="submit" class="button button-primary">조회</button>
+      <label class="mode-switch" for="active-toggle" title="패시브: 대상 IP에는 아무것도 보내지 않습니다. 능동 스캔: 대상에 직접 접속하며, 조회할 때마다 확인 창을 거칩니다.">
+        <input id="active-toggle" type="checkbox" autocomplete="off">
+        <span class="sr-only">능동 스캔 포함</span>
+        <span class="mode-option mode-passive" aria-hidden="true">패시브</span>
+        <span class="mode-option mode-active" aria-hidden="true">능동 스캔</span>
+      </label>
+      <label class="sr-only" for="scan-scope">스캔 범위</label>
+      <select id="scan-scope" class="select" hidden></select>
+    </form>
+    <span id="mode-badge" class="badge badge-mode">패시브 전용</span>
+    <p id="status" class="status" role="status" data-state="checking" title="서버 연결 확인 중…">
+      <span class="status-dot" aria-hidden="true"></span>
+      <span id="status-label" class="status-label" aria-hidden="true">확인 중…</span>
+      <span id="status-text" class="sr-only">서버 연결 확인 중…</span>
+    </p>
+  </header>
+
+  <div id="server-alert" class="server-alert" role="alert" hidden>
+    <strong>서버 연결 문제</strong>
+    <span id="server-alert-text"></span>
+    <button id="server-recheck" type="button" class="button button-small">다시 확인</button>
+  </div>
+
+  <p id="form-error" class="form-error" role="alert" hidden></p>
+  <p id="entry-note" class="notice entry-note" role="status" hidden></p>
+
+  <section id="welcome" class="welcome" aria-label="첫 화면">
+    <details class="board-details">
+      <summary>
+        <span id="board-title" class="sr-only">소스 상태</span>
+        <span id="board-summary" class="board-summary">불러오는 중…</span>
+      </summary>
+      <p class="muted small board-note">API 키는 등록 여부만 표시하고 값은 화면에 나오지 않습니다.</p>
+      <ul id="source-board" class="source-board" aria-labelledby="board-title">
+        <li class="muted">불러오는 중…</li>
+      </ul>
+    </details>
+    <details id="keys-panel" class="card guide-details keys-details">
+      <summary><h2 id="keys-title">API 키 (선택)</h2> <span id="keys-summary" class="muted small"></span></summary>
+      <p class="muted small keys-note">키가 없어도 조회는 됩니다. VirusTotal·AbuseIPDB의 무료 키를 넣으면 평판 수치가 화면에 바로 나옵니다. 키는 이 PC의 keys.json 파일에만 저장되고, 저장한 뒤에는 화면에 다시 나오지 않습니다.</p>
+      <ul id="key-list" class="key-list" aria-labelledby="keys-title">
+        <li class="muted">불러오는 중…</li>
+      </ul>
+    </details>
+    <div class="welcome-side">
+    <div class="card">
+      <header class="card-header">
+        <h2 id="recent-title">최근 조회</h2>
+        <span class="muted small">누르면 다시 조회합니다.</span>
+      </header>
+      <ul id="recent-list" class="recent-list" aria-labelledby="recent-title">
+        <li class="muted">불러오는 중…</li>
+      </ul>
+      <p id="recent-note" class="muted small guide-foot">이 PC의 캐시 파일(cache.sqlite)에서 읽습니다. 브라우저에는 조회 기록을 저장하지 않습니다. 판정은 그때 저장된 결과로 계산한 참고용 값입니다.</p>
+    </div>
+    </div>
+    <details class="card guide-details">
+      <summary><h2 id="guide-title">사용 방법</h2></summary>
+      <ul class="guide-list" aria-labelledby="guide-title">
+        <li><strong>IP를 입력하고 조회</strong> — IP 하나를 넣으면 상세 화면이 나옵니다. 여러 개를 쉼표·공백·줄바꿈으로 구분해 넣으면 표로 한꺼번에 조회합니다.</li>
+        <li><strong>기본은 패시브</strong> — 대상 IP에는 아무것도 보내지 않고, 제3자 서비스가 가진 기록만 조회합니다. 여러 IP 일괄 조회는 항상 패시브입니다.</li>
+        <li><strong>능동 스캔은 체크해야 실행</strong> — 조회 버튼 옆의 [패시브 | 능동 스캔] 스위치를 "능동 스캔"으로 바꾸고 확인 창에서 "스캔 실행"을 눌러야만 시작됩니다. 이 PC의 IP가 대상 서버 로그에 남습니다.</li>
+        <li><strong>권한 있는 대상만 스캔</strong> — 직접 관리하거나 허락을 받은 대상, 또는 분석 전용 환경에서만 스캔하세요.</li>
+      </ul>
+      <p class="muted small guide-foot">조회를 시작하면 이 화면은 사라집니다. 왼쪽 위의 IPScope를 누르면 다시 돌아옵니다.</p>
+    </details>
+  </section>
+
+  <section id="batch" class="card batch" aria-labelledby="batch-title" hidden>
+    <header class="card-header">
+      <h2 id="batch-title">일괄 조회</h2>
+      <span class="badge badge-mode">패시브 전용</span>
+      <span id="batch-status" class="muted small" role="status"></span>
+      <span class="batch-actions">
+        <button id="batch-stop" type="button" class="button button-small">중단</button>
+        <button id="batch-json" type="button" class="button button-small" disabled>전체 JSON</button>
+        <button id="batch-csv" type="button" class="button button-small" disabled>전체 CSV</button>
+      </span>
+    </header>
+    <div class="batch-tools">
+      <div id="batch-chips" class="batch-chips" role="group" aria-label="표시할 항목 고르기"></div>
+      <label class="toggle" for="batch-attention" hidden>
+        <input id="batch-attention" type="checkbox" autocomplete="off" aria-describedby="batch-attention-hint">
+        주의 항목만 보기
+      </label>
+      <span id="batch-attention-hint" class="muted small"></span>
+      <span id="batch-quota" class="muted small"></span>
+      <span id="batch-view-status" class="muted small batch-view-status" role="status"></span>
+    </div>
+    <div class="table-wrap" role="region" aria-label="일괄 조회 결과 표" tabindex="0">
+      <table class="batch-table">
+        <thead>
+          <tr id="batch-head"></tr>
+        </thead>
+        <tbody id="batch-rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <main id="results" class="results" hidden>
+    <section id="verdict-band" class="verdict-band" aria-label="종합 판정과 핵심 수치" data-level="pending">
+      <div class="band-main">
+        <p id="band-ip" class="band-ip mono"></p>
+        <p id="band-verdict" class="band-verdict"></p>
+      </div>
+      <dl id="band-metrics" class="band-metrics"></dl>
+      <div class="band-actions">
+        <span class="muted small">내보내기</span>
+        <button id="export-json" type="button" class="button button-small" disabled>JSON</button>
+        <button id="export-csv" type="button" class="button button-small" disabled>CSV</button>
+        <span id="export-hint" class="sr-only">모든 소스 조회가 끝나면 내보낼 수 있습니다.</span>
+      </div>
+    </section>
+
+    <aside id="card-summary" class="card summary" aria-labelledby="summary-title">
+      <header class="card-header">
+        <h2 id="summary-title">호스트 요약</h2>
+      </header>
+      <div class="card-body"></div>
+    </aside>
+
+    <div class="cards">
+      <ul class="legend" aria-label="데이터 출처 범례">
+        <li class="legend-title">출처 표시</li>
+        <li><span class="dot dot-active" aria-hidden="true"></span>실시간 · 내 스캔</li>
+        <li><span class="dot dot-passive" aria-hidden="true"></span>캐시 · 제3자</li>
+      </ul>
+
+      <p id="notice" class="notice" hidden></p>
+
+      <div id="cache-bar" class="cache-bar" hidden>
+        <span id="cache-text" role="status"></span>
+        <button id="cache-refresh" type="button" class="button button-small">새로 조회</button>
+      </div>
+
+      <section id="changes" class="changes" aria-labelledby="changes-title" hidden>
+        <h2 id="changes-title">달라진 점</h2>
+        <p id="changes-summary" class="changes-summary" role="status"></p>
+        <ul id="changes-list" class="changes-list"></ul>
+        <p id="changes-note" class="muted small changes-note"></p>
+      </section>
+
+      <section id="card-reputation" class="card" aria-labelledby="reputation-title">
+        <header class="card-header">
+          <h2 id="reputation-title">평판</h2>
+        </header>
+        <div class="card-body"></div>
+        <div class="card-meta"></div>
+      </section>
+
+      <section id="card-dnsbl" class="card" aria-labelledby="dnsbl-title">
+        <header class="card-header">
+          <h2 id="dnsbl-title">블랙리스트 (DNSBL)</h2>
+          <span class="muted small">스팸 발송 평판 중심 — 보조 지표</span>
+        </header>
+        <div class="card-body"></div>
+        <div class="card-meta"></div>
+      </section>
+
+      <section id="card-ports" class="card" aria-labelledby="ports-title">
+        <header class="card-header">
+          <h2 id="ports-title">포트/서비스</h2>
+        </header>
+        <div id="scan-status" class="scan-status" hidden>
+          <progress id="scan-progress" value="0" max="1" aria-label="스캔 진행률"></progress>
+          <span id="scan-text" role="status"></span>
+          <button id="scan-cancel" type="button" class="button button-small">취소</button>
+        </div>
+        <div class="card-body"></div>
+        <div class="card-meta"></div>
+      </section>
+
+      <section id="card-cve" class="card" aria-labelledby="cve-title">
+        <header class="card-header">
+          <h2 id="cve-title">추정 취약점 (CVE)</h2>
+          <span class="badge badge-warn">버전 기반 추정 — 실제 취약 여부 미확인</span>
+        </header>
+        <div class="card-body"></div>
+        <div class="card-meta"></div>
+      </section>
+
+      <section id="card-pivot" class="card" aria-labelledby="pivot-title" hidden>
+        <header class="card-header">
+          <h2 id="pivot-title">피벗 지표</h2>
+          <span class="muted small">같은 값을 가진 다른 서버를 찾는 단서입니다. 링크를 열면 해당 서비스에 이 값을 검색하게 됩니다.</span>
+        </header>
+        <div class="card-body"></div>
+      </section>
+
+      <section id="card-rdap" class="card" aria-labelledby="rdap-title">
+        <header class="card-header">
+          <h2 id="rdap-title">WHOIS / RDAP</h2>
+        </header>
+        <div class="card-body"></div>
+        <div class="card-meta"></div>
+      </section>
+    </div>
+  </main>
+
+  <div id="scan-modal" class="modal" hidden>
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <h2 id="modal-title">능동 스캔 확인</h2>
+      <p class="modal-warning">이 PC의 IP가 대상 서버 로그에 남습니다. 권한이 있는 대상이거나 분석 전용 환경에서만 진행하세요.</p>
+      <p id="modal-nmap" class="notice" hidden>nmap으로 전체 포트(1–65535)와 서비스 버전을 확인합니다. 수 분 이상 걸릴 수 있고, 대상 서버에 훨씬 많은 접속 기록이 남습니다.</p>
+      <p id="modal-internal" class="notice" hidden>내부망 대상입니다. 조직 내부 장비를 스캔하게 되니 권한을 다시 확인하세요.</p>
+      <dl class="kv">
+        <dt>대상</dt><dd id="modal-target" class="mono"></dd>
+        <dt>범위</dt><dd id="modal-scope"></dd>
+      </dl>
+      <div class="modal-actions">
+        <button id="modal-cancel" type="button" class="button">취소</button>
+        <button id="modal-confirm" type="button" class="button button-danger">스캔 실행</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="{{ url_for('static', filename='retry.js') }}"></script>
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

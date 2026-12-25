@@ -1,0 +1,7 @@
+# IPScope 실행에 필요한 패키지 (스펙 2장 기술 스택)
+Flask>=3.0
+python-dotenv>=1.0
+requests>=2.31
+cryptography>=42.0
+# 능동 스캔의 SSH 호스트 키 수집용. 없으면 SSH 지문만 생략된다.
+paramiko>=3.4
