@@ -5,6 +5,7 @@ const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 const { Node, document, byId } = require("./fake_dom");
+const { withVerdict, compute: serverVerdict } = require("./fake_verdict");
 
 const SOURCES = ["internetdb", "rdap", "ipapi", "dnsbl", "virustotal", "abuseipdb"];
 const HOSTILE = '<img src=x onerror="alert(1)">';
@@ -47,7 +48,7 @@ async function fakeFetch(url, init) {
 
 const context = vm.createContext({
   document, Node, console, setTimeout, clearTimeout, setInterval, clearInterval, AbortController,
-  fetch: fakeFetch,
+  fetch: withVerdict(fakeFetch, { enabled: () => enabled, classOf: (ip) => (ip.startsWith("192.168.") ? "private" : ip.startsWith("127.") ? "reserved" : "public"), log: (line) => requests.push(line) }),
   Blob: class {},
   URL: { createObjectURL: () => "blob:fake", revokeObjectURL() {} },
   navigator: {},

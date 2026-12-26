@@ -6,6 +6,7 @@ const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 const { Node, Element, document, byId } = require("./fake_dom");
+const { withVerdict, compute: serverVerdict } = require("./fake_verdict");
 
 const ALL = ["internetdb", "rdap", "ipapi", "dnsbl", "virustotal", "abuseipdb"];
 const AT = "2026-12-14T00:00:00Z";
@@ -67,7 +68,7 @@ byId("batch").hidden = true;
 
 const context = vm.createContext({
   document, Node, console, setTimeout, clearTimeout, setInterval, clearInterval, AbortController,
-  fetch: fakeFetch,
+  fetch: withVerdict(fakeFetch, { enabled: () => server.sources, before: () => { if (server.network === "down") throw new TypeError("Failed to fetch"); } }),
   Blob: class {},
   URL: { createObjectURL: () => "blob:fake", revokeObjectURL() {} },
   navigator: {},

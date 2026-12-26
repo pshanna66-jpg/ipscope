@@ -145,6 +145,40 @@ API_KEYS = {
     "greynoise": os.environ.get("GREYNOISE_API_KEY", "").strip(),
 }
 
+# ── 종합 판정 기준 (verdict.py) ────────────────────────────────────────
+# 판정은 서버가 계산한다. 기준값은 여기 한 곳에만 있고, .env 의 IPSCOPE_VERDICT_<이름 대문자> 로 바꿀 수 있다.
+_VERDICT_DEFAULTS = {
+    "vt_malicious_danger": (5, 1, 1000),  # 위험: VirusTotal 악성 탐지 엔진 수가 이 값 이상
+    "abuse_danger": (75, 1, 100),  # 위험: AbuseIPDB 악용 신뢰도(%)가 이 값 이상 (신고자 수와 관계없이)
+    "abuse_danger_with_reporters": (50, 1, 100),  # 위험: 신뢰도가 이 값 이상이면서 신고자가 아래 수 이상
+    "abuse_reporters_min": (5, 1, 100000),  # 위 조건에 필요한 서로 다른 신고자 수
+    "vt_flagged_warn": (1, 1, 1000),  # 주의: VirusTotal 악성+의심 탐지가 이 값 이상
+    "abuse_warn": (25, 1, 100),  # 주의: AbuseIPDB 악용 신뢰도(%)가 이 값 이상
+    "dnsbl_listed_warn": (1, 1, 100),  # 주의: 블랙리스트 등재 목록 수가 이 값 이상
+    "cve_warn": (1, 1, 100000),  # 주의: 추정 CVE 수가 이 값 이상
+}
+
+
+def parse_threshold(name: str, value) -> int:
+    """판정 기준값 하나. 비어 있으면 기본값, 범위 안의 정수가 아니면 ValueError."""
+    default, low, high = _VERDICT_DEFAULTS[name]
+    text = (value or "").strip()
+    if not text:
+        return default
+    if not (text.isascii() and text.isdigit()) or not low <= int(text) <= high:
+        raise ValueError(
+            f"IPSCOPE_VERDICT_{name.upper()} 값이 올바르지 않습니다: {text[:20]!r} — {low}–{high} 사이의 숫자를 넣거나 비워 두세요(기본 {default})."
+        )
+    return int(text)
+
+
+try:
+    VERDICT_THRESHOLDS = {
+        name: parse_threshold(name, os.environ.get(f"IPSCOPE_VERDICT_{name.upper()}")) for name in _VERDICT_DEFAULTS
+    }
+except ValueError as _threshold_error:
+    raise SystemExit(f"IPScope를 시작할 수 없습니다. {_threshold_error}") from None
+
 # 첫 화면에서 넣은 API 키를 두는 파일 (본인만 읽는 권한 600, git 에 올리지 않는다).
 KEYS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keys.json")
 # 화면에서 넣을 수 있는 서비스와 키를 발급받는 곳. 주소는 코드 상수다.

@@ -79,12 +79,12 @@ nmap은 선택 사항입니다. 설치돼 있을 때만 능동 스캔 범위에 
 
 | 단계 | 기준 |
 |---|---|
-| **위험** | VirusTotal 악성 탐지 5개 엔진 이상, 또는 AbuseIPDB 악용 신뢰도 75% 이상 |
+| **위험** | VirusTotal 악성 탐지 5개 엔진 이상, AbuseIPDB 악용 신뢰도 75% 이상, 또는 신뢰도 50% 이상이면서 서로 다른 신고자 5명 이상 |
 | **주의** | VirusTotal 탐지 1건 이상, AbuseIPDB 25% 이상, 블랙리스트 등재, 추정 취약점 중 하나라도 해당 |
 | **판단 불가** | 평판·블랙리스트 소스가 하나도 답하지 않았거나 사설·예약 대역 |
 | **특이 신호 없음** | 위에 해당하지 않음 |
 
-판정 옆에 근거가 함께 나옵니다. 키가 없어 빠진 소스는 "판정에 빠진 소스"로 따로 적힙니다.
+판정 옆에 근거가 함께 나옵니다. 키가 없어 빠진 소스는 "판정에 빠진 소스"로 따로 적힙니다. 판정은 서버가 직접 받아 온 결과로 계산하고, 화면은 그 결과를 보여 주기만 합니다. 기준값은 아래 설정으로 바꿀 수 있습니다.
 
 ### 능동 스캔
 
@@ -121,6 +121,11 @@ nmap은 선택 사항입니다. 설치돼 있을 때만 능동 스캔 범위에 
 | `IPSCOPE_DNSBL_RESOLVERS` | 비어 있음 | 블랙리스트 조회에 쓸 DNS 서버 |
 | `IPSCOPE_CACHE` | `true` | 결과 저장 사용 여부 |
 | `IPSCOPE_CACHE_MAX_AGE_DAYS` | `0` | 이 일수보다 오래된 저장 결과를 자동 삭제 (`0`이면 지우지 않음) |
+| `IPSCOPE_VERDICT_ABUSE_DANGER` | `75` | AbuseIPDB 신뢰도가 이 값 이상이면 "위험" |
+| `IPSCOPE_VERDICT_ABUSE_DANGER_WITH_REPORTERS` | `50` | 신뢰도가 이 값 이상이고 신고자가 아래 수 이상이면 "위험" |
+| `IPSCOPE_VERDICT_ABUSE_REPORTERS_MIN` | `5` | 위 조건에 필요한 서로 다른 신고자 수 |
+| `IPSCOPE_VERDICT_VT_MALICIOUS_DANGER` | `5` | VirusTotal 악성 탐지 엔진이 이 수 이상이면 "위험" |
+| 그 밖의 `IPSCOPE_VERDICT_*` | | "주의" 기준. 이름과 기본값은 `.env.example`에 있습니다 |
 | `VIRUSTOTAL_API_KEY`, `ABUSEIPDB_API_KEY` | 비어 있음 | 화면 대신 여기에 키를 적어도 됩니다 |
 
 ## 보안

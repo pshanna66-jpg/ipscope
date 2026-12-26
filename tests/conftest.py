@@ -1,9 +1,13 @@
+import os
 import sys
 import threading
 import time
 from pathlib import Path
 
 import pytest
+
+# 화면 시험의 가짜 서버(tests/fake_verdict.js)가 진짜 verdict.py 를 돌릴 때 쓰는 파이썬.
+os.environ["IPSCOPE_TEST_PYTHON"] = sys.executable
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))

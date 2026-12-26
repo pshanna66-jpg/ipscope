@@ -5,6 +5,7 @@ const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 const { Node, document, byId } = require("./fake_dom");
+const { withVerdict, compute: serverVerdict } = require("./fake_verdict");
 
 const entry = process.argv[2];
 document.querySelector = (selector) => ({ content: selector.includes("ipscope-entry") ? entry : "test-token" });
@@ -32,7 +33,7 @@ byId("scan-modal").hidden = true;
 byId("entry-note").hidden = true;
 const context = vm.createContext({
   document, Node, console, setTimeout, clearTimeout, setInterval, clearInterval, AbortController, URLSearchParams,
-  fetch: fakeFetch, location, history, navigator: {},
+  fetch: withVerdict(fakeFetch, { enabled: () => ["internetdb"] }), location, history, navigator: {},
   addEventListener: (type, listener) => (listeners[type] = listeners[type] || []).push(listener),
 });
 context.window = context;

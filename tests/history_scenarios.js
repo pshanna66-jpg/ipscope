@@ -5,6 +5,7 @@ const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 const { Node, document, byId } = require("./fake_dom");
+const { withVerdict, compute: serverVerdict } = require("./fake_verdict");
 
 const ALL = ["internetdb", "rdap", "ipapi", "dnsbl", "virustotal", "abuseipdb"];
 const HOSTILE = '<img src=x onerror="alert(1)">';
@@ -55,6 +56,9 @@ const RECENT = [
   null,
 ];
 
+// 진짜 서버처럼 저장된 결과로 계산한 판정을 항목에 붙인다.
+const judged = (item) => (item && typeof item === "object" ? Object.assign({ verdict: serverVerdict("public", item.sources || {}, ALL, true) }, item) : item);
+
 async function fakeFetch(url, init) {
   const body = init.body ? JSON.parse(init.body) : {};
   server.requests.push(`${init.method} ${url}${body.ip ? ` ${body.ip}` : ""}${body.refresh ? " refresh" : ""}`);
@@ -70,7 +74,7 @@ async function fakeFetch(url, init) {
   if (url === "/api/recent") {
     if (server.recent === "error") return reply(500, { ok: false, error: "캐시를 읽을 수 없음" });
     if (server.recent === "disabled") return reply(200, { ok: true, enabled: false, limit: 15, items: [] });
-    return reply(200, { ok: true, enabled: true, limit: 15, items: server.recent === "empty" ? [] : RECENT });
+    return reply(200, { ok: true, enabled: true, limit: 15, items: server.recent === "empty" ? [] : RECENT.map(judged) });
   }
   const valid = typeof body.ip === "string" && /^[0-9a-f.:]+$/.test(body.ip);
   const classOf = (ip) => (ip.startsWith("192.168.") ? "private" : "public");
@@ -109,7 +113,7 @@ byId("active-toggle").checked = true; // 주소로 열 때 체크돼 있더라�
 
 const context = vm.createContext({
   document, Node, console, setTimeout, clearTimeout, setInterval, clearInterval, AbortController, URLSearchParams,
-  fetch: fakeFetch, location, history,
+  fetch: withVerdict(fakeFetch, { enabled: () => ALL, classOf: (ip) => (ip.startsWith("192.168.") ? "private" : "public") }), location, history,
   Blob: class {
     constructor(parts) {
       this.text = parts.join("");

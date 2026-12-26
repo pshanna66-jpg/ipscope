@@ -15,16 +15,11 @@ const SOURCE_LABELS = {
 const REPUTATION_SOURCES = ["virustotal", "abuseipdb"];
 const PASSIVE_SOURCES = ["internetdb", "rdap", "ipapi", "dnsbl", ...REPUTATION_SOURCES];
 const REPUTATION_SHORT = { virustotal: "VT", abuseipdb: "AbuseIPDB" };
-// 판정 임계값은 여기 한 곳에만 둔다. 평판 뱃지의 주의 색, 일괄 조회의 "주의 항목" 필터,
-// 종합 판정(단일·일괄·내보내기)이 모두 이 값을 쓴다. 바꾸면 README 의 "종합 판정" 절도 함께 고친다.
-const VERDICT_THRESHOLDS = {
-  vtMaliciousDanger: 5, // 위험: VirusTotal 악성 탐지 엔진 수가 이 값 이상
-  abuseDanger: 75, // 위험: AbuseIPDB 악용 신뢰도(%)가 이 값 이상
-  vtFlaggedWarn: 1, // 주의: VirusTotal 악성+의심 탐지가 이 값 이상
-  abuseWarn: 25, // 주의: AbuseIPDB 악용 신뢰도(%)가 이 값 이상
-  dnsblListedWarn: 1, // 주의: 블랙리스트 등재 목록 수가 이 값 이상
-  cveWarn: 1, // 주의: 추정 CVE 수가 이 값 이상
-};
+// 판정은 서버가 계산한다(verdict.py). 화면은 /api/verdict 가 준 결과를 보여 주기만 하고, 기준값도 서버 설정
+// (/api/config 의 verdict.thresholds)에서 받아 쓴다 — 평판 뱃지의 주의 색과 안내 문구에만 쓰인다.
+function thresholds() {
+  return (state.config && state.config.verdict && state.config.verdict.thresholds) || {};
+}
 // 판정 단계. "신호가 없다"는 것이 문제없다는 뜻은 아니므로 그런 뜻의 낱말은 쓰지 않는다.
 // rank 는 일괄 조회 표의 정렬 순서(클수록 심각). "조회 중"은 아직 판정이 아니다.
 const VERDICT_LEVELS = {
@@ -630,8 +625,7 @@ function loadRecent() {
 
 function recentRow(item) {
   // 그때 저장된 결과로 계산한 판정. 캐시에는 공인 IP의 성공 결과만 들어 있다.
-  const stored = item.sources !== null && typeof item.sources === "object" ? item.sources : {};
-  const verdict = computeVerdict({ ip: item.ip, ip_class: "public", sources: stored }, true);
+  const verdict = computeVerdict(item);
   const when = item.last_fetched_at;
   const button = h(
     "button",
@@ -1318,7 +1312,7 @@ function reputationView(name, data) {
     if (domains !== null) facts.push(`연결 도메인 ${domains}건`);
     if (files !== null) facts.push(`통신 샘플 ${files}건`);
     if (data.last_analysis_at) facts.push(`마지막 분석 ${formatDate(data.last_analysis_at)}`);
-    return { text: `탐지 ${flagged}/${data.engines}`, warn: flagged >= VERDICT_THRESHOLDS.vtFlaggedWarn, summary, facts, tags: data.tags };
+    return { text: `탐지 ${flagged}/${data.engines}`, warn: flagged >= (thresholds().vt_flagged_warn || 1), summary, facts, tags: data.tags };
   }
   const summary = `최근 ${data.max_age_days}일 신고 ${Math.round(data.reports).toLocaleString("ko-KR")}건`;
   const facts = [];
@@ -1328,7 +1322,7 @@ function reputationView(name, data) {
   if (data.last_reported_at) facts.push(`마지막 신고 ${formatDate(data.last_reported_at)}`);
   if (data.is_whitelisted) facts.push("화이트리스트 등재");
   if (data.is_tor) facts.push("Tor 출구 노드");
-  return { text: `악용 신뢰도 ${Math.round(data.score)}%`, warn: data.score >= VERDICT_THRESHOLDS.abuseWarn, summary, facts };
+  return { text: `악용 신뢰도 ${Math.round(data.score)}%`, warn: data.score >= (thresholds().abuse_warn || 25), summary, facts };
 }
 
 function reputationRow(name, ip, noLink) {
@@ -1571,7 +1565,7 @@ function renderSummary() {
 }
 
 // ── 판정 띠: 결과 맨 위의 가로 띠 (IP · 판정 · 핵심 수치 4칸 · 내보내기) ──
-// 판정과 수치는 computeVerdict / resultMetrics 가 계산한 것을 그대로 보여 준다. 칸의 색도 signalLevel 이 정한다.
+// 판정은 서버가 준 것을, 수치는 resultMetrics 가 읽은 것을 그대로 보여 준다. 칸의 색도 서버 판정의 signals 가 정한다.
 function bandTile(key, label, name, text, metrics, title) {
   const item = source(name);
   let value = text;
@@ -1583,7 +1577,7 @@ function bandTile(key, label, name, text, metrics, title) {
     else if (passiveSkipped()) value = "—";
     else value = isEnabled(name) ? "—" : REPUTATION_SOURCES.includes(name) ? "키 없음" : "꺼짐";
   } else if (metrics) {
-    level = signalLevel(Object.assign({ ports: null, cves: null, dnsbl: null, virustotal: null, vtMalicious: null, abuseipdb: null }, metrics));
+    level = computeVerdict(state.result).signals[key] || null;
   }
   return h(
     "div",
@@ -1745,8 +1739,10 @@ function onSourceResult(seq, name, status, body) {
   state.result.sources[name] = result;
   if (typeof body.ip === "string") state.result.ip = body.ip;
   if (typeof body.ip_class === "string") state.result.ip_class = body.ip_class;
+  if (VERDICT_SOURCES[name]) state.result.verdict = null; // 근거가 바뀌었으니 판정을 다시 받는다
   settle(name);
   renderAll();
+  if (!state.result.verdict) requestVerdict(seq);
   if (quotaTouched(name, status, body)) refreshQuota();
 }
 
@@ -1827,6 +1823,7 @@ function refreshCached() {
     delete state.result.sources[name];
     state.pending.add(name);
   }
+  state.result.verdict = null; // 새로 받는 동안은 "조회 중"
   setBusy(true);
   renderAll();
   // 한도에 걸리면 단일 조회와 같이 그 소스만 기다렸다가 refresh: true 로 다시 시도한다.
@@ -1906,6 +1903,10 @@ async function runBatch(batch) {
     };
     await Promise.all(names.map((name) => batchFetch(batch, item, name, alive)));
     if (!alive()) return;
+    // 판정은 서버가 방금 내놓은 소스 결과로 계산한다. 보내는 것은 IP뿐이다.
+    const judged = await api("/api/verdict", { method: "POST", body: { ip: item.result.ip } });
+    if (!alive()) return;
+    item.result.verdict = receivedVerdict(judged.status, judged.body);
     item.note = "";
     item.status = "done";
   }
@@ -2026,25 +2027,10 @@ function batchMetrics(item) {
   return resultMetrics(item.result);
 }
 
-// 숫자들이 말하는 신호의 세기: "danger" / "warn" / null(신호 없음). 기준은 VERDICT_THRESHOLDS 뿐이다.
-function signalLevel(metrics) {
-  const T = VERDICT_THRESHOLDS;
-  const atLeast = (value, limit) => value !== null && value >= limit;
-  if (atLeast(metrics.vtMalicious, T.vtMaliciousDanger) || atLeast(metrics.abuseipdb, T.abuseDanger)) return "danger";
-  if (
-    atLeast(metrics.virustotal, T.vtFlaggedWarn) ||
-    atLeast(metrics.abuseipdb, T.abuseWarn) ||
-    atLeast(metrics.dnsbl, T.dnsblListedWarn) ||
-    atLeast(metrics.cves, T.cveWarn)
-  ) {
-    return "warn";
-  }
-  return null;
-}
-
-// "주의 항목": 신호가 주의 이상인 IP (VirusTotal 탐지, AbuseIPDB 주의 기준, 블랙리스트 등재, 추정 CVE 중 하나라도).
+// "주의 항목": 서버 판정이 위험 또는 주의인 IP.
 function batchNeedsAttention(item) {
-  return signalLevel(batchMetrics(item)) !== null;
+  const level = computeVerdict(item.result).level;
+  return level === "danger" || level === "warn";
 }
 
 // "오류 항목": 입력이 잘못됐거나, 조회 불가로 끝난 소스가 하나라도 있는 IP (생략은 오류가 아니다).
@@ -2098,66 +2084,48 @@ function renderBatchChips(batch) {
 }
 
 // ── 종합 판정 ────────────────────────────────────────────────────────
-// 결과 객체 하나를 보고 한 줄 판정을 낸다: { level, label, evidence[], missing[], reason }.
-// 판정에 쓰는 소스가 모두 도착하기 전에는 "조회 중"이다. 화면(단일·일괄)과 내보내기가 같은 함수를 쓴다.
-// stored: 저장된 스냅샷으로 계산할 때(최근 조회 목록). 더 올 답이 없으므로 "조회 중"이 되지 않는다.
-function computeVerdict(result, stored) {
+// 판정은 서버가 계산해 result.verdict 에 실어 준다: { level, evidence[], missing[], reason, signals{} }.
+// 아직 받지 못했으면 "조회 중"이다. 화면(단일·일괄·최근 조회)과 내보내기가 같은 값을 쓴다.
+// 단계 이름은 이 파일의 VERDICT_LEVELS 것만 쓰고, 서버가 준 글자는 텍스트로만 화면에 들어간다.
+function computeVerdict(result) {
   const make = (level, extra) =>
-    Object.assign({ level, label: VERDICT_LEVELS[level].label, evidence: [], missing: [], reason: "" }, extra);
-  if (!result) return make("pending");
-  if (result.ip_class && result.ip_class !== "public") {
-    const why = result.ip_class === "private" ? "사설 IP라 외부 조회를 하지 않음" : "루프백·예약 대역이라 조회 대상이 아님";
-    return make("unknown", { reason: why });
-  }
-  const names = Object.keys(VERDICT_SOURCES);
-  if (!stored && names.some((name) => isEnabled(name) && !result.sources[name])) return make("pending");
-  // 여기까지 왔는데 분류(ip_class)를 모르면 서버가 한 번도 답하지 못한 것이다 — 아래에서 "판단 불가"가 된다.
+    Object.assign({ level, label: VERDICT_LEVELS[level].label, evidence: [], missing: [], reason: "", signals: {} }, extra);
+  const given = result && result.verdict;
+  if (!given || typeof given !== "object" || !VERDICT_LEVELS[given.level] || given.level === "pending") return make("pending");
+  const strings = (value) => (Array.isArray(value) ? value.filter((entry) => typeof entry === "string") : []);
+  return make(given.level, {
+    evidence: strings(given.evidence),
+    missing: strings(given.missing),
+    reason: typeof given.reason === "string" ? given.reason : "",
+    signals: given.signals !== null && typeof given.signals === "object" ? given.signals : {},
+    thresholds: given.thresholds !== null && typeof given.thresholds === "object" ? given.thresholds : null,
+  });
+}
 
-  const metrics = resultMetrics(result);
-  const evidence = [];
-  const missing = [];
-  let answered = 0; // 답을 준 평판·블랙리스트 소스 수
-  for (const name of names) {
-    const item = result.sources[name];
-    const label = VERDICT_SOURCES[name];
-    if (!item) {
-      missing.push(`${label}(${stored ? "기록 없음" : REPUTATION_SOURCES.includes(name) ? "키 없음" : "꺼져 있음"})`);
-    } else if (item.skipped) {
-      const why = { no_api_key: "키 없음", disabled: "꺼져 있음", ipv6_unsupported: "IPv6 미지원" }[item.skipped] || "생략";
-      missing.push(`${label}(${why})`);
-    } else if (!item.ok || item.data === null || typeof item.data !== "object") {
-      missing.push(`${label}(조회 불가)`);
-    } else if (name === "virustotal") {
-      answered += 1;
-      if (metrics.virustotal === null) {
-        evidence.push(item.data.found ? "VT 분석 결과 없음" : "VT 기록 없음");
-      } else {
-        const suspicious = metrics.virustotal - metrics.vtMalicious;
-        const split = suspicious > 0 ? ` (악성 ${metrics.vtMalicious} · 의심 ${suspicious})` : "";
-        const engines = typeof item.data.engines === "number" && item.data.engines > 0 ? Math.round(item.data.engines) : null;
-        evidence.push(`${engines ? `VT ${metrics.virustotal}/${engines}` : `VT 탐지 ${metrics.virustotal}건`}${split}`);
-      }
-    } else if (name === "abuseipdb") {
-      if (metrics.abuseipdb === null) missing.push(`${label}(조회 불가)`);
-      else {
-        answered += 1;
-        evidence.push(`AbuseIPDB ${Math.round(metrics.abuseipdb)}%`);
-      }
-    } else if (name === "dnsbl") {
-      if (metrics.dnsbl === null) missing.push(`${label}(조회 불가)`);
-      else {
-        answered += 1;
-        const failed = metrics.dnsblFailed ? ` (조회 불가 ${metrics.dnsblFailed}곳)` : "";
-        evidence.push(`${metrics.dnsbl ? `블랙리스트 ${metrics.dnsbl}곳 등재` : "블랙리스트 등재 없음"}${failed}`);
-      }
-    } else if (metrics.cves) {
-      evidence.push(`추정 CVE ${metrics.cves}건`);
-    }
-  }
-  const signal = signalLevel(metrics);
-  if (signal) return make(signal, { evidence, missing });
-  if (!answered) return make("unknown", { evidence, missing, reason: "평판·블랙리스트 소스가 하나도 답하지 않음" });
-  return make("none", { evidence, missing });
+// 판정에 쓰는 소스가 모두 도착했는가 (꺼져 있거나 키가 없는 소스는 기다리지 않는다).
+// /api/verdict 의 답을 판정으로. 서버가 판정을 주지 못했으면(연결 끊김, 거부, 서버가 받지 못한 소스가 있음)
+// "조회 중"에 머물지 않고 판단 불가로 적는다 — 화면이 대신 계산하지는 않는다.
+function receivedVerdict(status, body) {
+  if (status === 200 && body && body.ok && body.verdict) return body.verdict;
+  const reason = status === 200 && body && body.ok ? "서버가 받지 못한 소스가 있어 판정하지 못함" : "서버에서 판정을 받지 못함";
+  return { level: "unknown", reason, evidence: [], missing: [], signals: {} };
+}
+function verdictSourcesArrived(result) {
+  return Object.keys(VERDICT_SOURCES).every((name) => !isEnabled(name) || Boolean(result.sources[name]));
+}
+
+// 단일 조회: 판정에 쓰는 소스가 모두 도착하면 서버에 판정을 묻는다. 보내는 것은 IP뿐이다 —
+// 서버는 자기가 방금 내놓은 소스 결과로 계산한다. 늦게 온 답(다른 조회, 그 사이 다시 물은 것)은 버린다.
+function requestVerdict(seq) {
+  const result = state.result;
+  if (!result || seq !== state.seq || !verdictSourcesArrived(result)) return;
+  result.verdictTicket = (result.verdictTicket || 0) + 1;
+  const ticket = result.verdictTicket;
+  api("/api/verdict", { method: "POST", body: { ip: result.ip } }).then(({ status, body }) => {
+    if (seq !== state.seq || state.result !== result || result.verdictTicket !== ticket) return;
+    result.verdict = receivedVerdict(status, body);
+    renderAll();
+  });
 }
 
 // 판정을 한 줄 글로: "주의 — VT 3/92 · 블랙리스트 1곳 등재 · 판정에 빠진 소스: AbuseIPDB(키 없음)"
@@ -2193,7 +2161,7 @@ function verdictLine(result) {
   return line;
 }
 
-// 내보내기에 넣는 판정. 화면과 같은 계산이고, 기준값도 함께 적어 나중에 어떤 기준이었는지 알 수 있게 한다.
+// 내보내기에 넣는 판정. 화면에 보이는 것과 같은 서버 판정이고, 기준값도 함께 적어 나중에 어떤 기준이었는지 알 수 있게 한다.
 function exportVerdict(result) {
   const verdict = computeVerdict(result);
   return {
@@ -2202,7 +2170,7 @@ function exportVerdict(result) {
     reason: verdict.reason,
     evidence: verdict.evidence,
     missing: verdict.missing,
-    thresholds: Object.assign({}, VERDICT_THRESHOLDS),
+    thresholds: Object.assign({}, verdict.thresholds || thresholds()), // 서버가 이 판정에 실제로 쓴 기준
     note: VERDICT_NOTE,
   };
 }
@@ -2253,7 +2221,7 @@ function buildBatchHead() {
     return th;
   }));
   $("batch-attention-hint").textContent =
-    `VirusTotal 탐지 1건 이상 · AbuseIPDB ${VERDICT_THRESHOLDS.abuseWarn}% 이상 · 블랙리스트 등재 · 추정 CVE 있음`;
+    `VirusTotal 탐지 1건 이상 · AbuseIPDB ${thresholds().abuse_warn || 25}% 이상 · 블랙리스트 등재 · 추정 CVE 있음`;
 }
 
 // 같은 열을 거듭 누르면: 첫 방향 → 반대 방향 → 입력 순서.

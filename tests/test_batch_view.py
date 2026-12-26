@@ -131,10 +131,9 @@ class TestFilter:
         assert played["cells"]["100.1.1.1"][8] == "25%" and played["cells"]["45.33.32.156"][8] == "24%"
 
     def test_threshold_is_the_same_constant_the_badge_uses(self, script):
-        # 필터·뱃지·판정이 모두 VERDICT_THRESHOLDS 한 곳의 값을 쓴다 (tests/test_verdict.py 가 더 자세히 본다).
-        assert "signalLevel(" in function_body(script, "batchNeedsAttention")
-        assert "atLeast(metrics.abuseipdb, T.abuseWarn)" in function_body(script, "signalLevel")
-        assert "data.score >= VERDICT_THRESHOLDS.abuseWarn" in function_body(script, "reputationView")
+        # 필터는 서버 판정을 따르고, 뱃지는 서버 설정의 같은 기준값을 쓴다 (tests/test_verdict.py 가 더 자세히 본다).
+        assert "computeVerdict(item.result).level" in function_body(script, "batchNeedsAttention")
+        assert "data.score >= (thresholds().abuse_warn || 25)" in function_body(script, "reputationView")
         assert "ABUSE_SCORE_WARN" not in script
 
     def test_detail_opens_the_row_that_was_clicked(self, played):

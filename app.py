@@ -19,6 +19,7 @@ import config
 import keystore
 import security
 import sources
+import verdict as verdict_module
 from scanner import nmapscan, portscan
 
 
@@ -50,6 +51,9 @@ def create_app(
     if cache is not None:
         cache.prune_if_due()  # 보관 기간이 켜져 있을 때만 지운다 (기본은 꺼짐)
     app.extensions["ipscope_cache"] = cache
+    # 판정은 이 서버가 직접 내놓은 소스 결과로만 계산한다 (verdict.py).
+    ledger = verdict_module.Ledger()
+    app.extensions["ipscope_ledger"] = ledger
     # 첫 화면에서 넣은 API 키 (keys.json). 테스트는 keys_file 로 임시 파일을 준다.
     keys_path = keys_file or config.KEYS_FILE
     keystore.load(keys_path)
@@ -155,6 +159,13 @@ def create_app(
                     for name, ports in scans.scopes.items()
                 ],
                 "batch": {"max_ips": config.BATCH_MAX_IPS, "passive_only": True},
+                # 판정 기준과 단계 이름. 판정 자체는 /api/verdict 가 계산한다 — 화면은 계산하지 않는다.
+                "verdict": {
+                    "thresholds": dict(config.VERDICT_THRESHOLDS),
+                    "levels": verdict_module.LEVELS,
+                    "sources": list(verdict_module.SOURCES),
+                    "note": verdict_module.NOTE,
+                },
                 # 하루 단위 한도가 있는 소스의 남은 호출 횟수(이 앱이 센 값).
                 "quota": {
                     name: left
@@ -226,6 +237,17 @@ def create_app(
                 {
                     "ip": ip,
                     "last_fetched_at": last.replace("+00:00", "Z"),
+                    # 그때 저장된 결과로 계산한 판정 (더 올 답이 없으므로 "조회 중"이 없다).
+                    "verdict": verdict_module.compute(
+                        "public",
+                        {
+                            name: {"ok": True, "data": snapshot.get("data")}
+                            for name, snapshot in row["sources"].items()
+                            if name in sources.REGISTRY
+                        },
+                        sources.enabled(),
+                        stored=True,
+                    ),
                     "sources": {
                         name: {"ok": True, "data": snapshot.get("data"), "fetched_at": snapshot.get("fetched_at")}
                         for name, snapshot in row["sources"].items()
@@ -264,7 +286,24 @@ def create_app(
         # refresh: true 면 캐시를 건너뛰고 새로 받아 온다 ("새로 조회" 버튼).
         result = sources.run(name, ip, cache=cache, refresh=body.get("refresh") is True)
         audit.lookup(result)
+        ledger.put(result["ip"], name, result)
         return jsonify(result)
+
+    @app.post("/api/verdict")
+    def api_verdict():
+        """종합 판정. 화면이 보낸 수치는 받지 않는다 — 이 서버가 그 IP에 대해 마지막으로 내놓은 소스 결과로만 계산한다.
+
+        판정에 쓰는 소스 가운데 켜져 있는데 아직 조회하지 않은 것이 있으면 verdict 는 null 이다.
+        """
+        body = request.get_json(silent=True)
+        raw = body.get("ip") if isinstance(body, dict) else None
+        try:
+            ip = security.parse_ip(raw.strip() if isinstance(raw, str) else raw)
+        except ValueError:
+            return reject(400, "올바른 IP 주소가 아님 (호스트명·URL·포트·대역은 입력할 수 없음)")
+        ip_class = security.classify_ip(ip)
+        result = verdict_module.compute(ip_class, ledger.get(ip), sources.enabled())
+        return jsonify({"ok": True, "ip": ip, "ip_class": ip_class, "verdict": result})
 
     # ── 능동 스캔 (스펙 4.2, 5장) ─────────────────────────────────────
     # 대상에 직접 접속한다. confirm: true 가 없으면 절대 시작하지 않는다.

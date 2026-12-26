@@ -5,6 +5,7 @@ const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 const { Node, document, byId } = require("./fake_dom");
+const { withVerdict, compute: serverVerdict } = require("./fake_verdict");
 
 const SOURCES = ["internetdb", "rdap", "ipapi", "dnsbl", "virustotal", "abuseipdb"];
 const HOSTILE = '<img src=x onerror="alert(1)">';
@@ -71,7 +72,7 @@ async function fakeFetch(url, init) {
 const blobs = [];
 const context = vm.createContext({
   document, Node, console, setTimeout, clearTimeout, setInterval, clearInterval, AbortController,
-  fetch: fakeFetch,
+  fetch: withVerdict(fakeFetch, { enabled: () => enabled, classOf: (ip) => (ip.startsWith("192.168.") ? "private" : ip.startsWith("127.") ? "reserved" : "public"), log: (line) => requests.push(line), before: () => { if (network === "down") throw new TypeError("Failed to fetch"); return network === "rejected" ? { status: 403, json: async () => ({ ok: false, error: "세션 토큰이 올바르지 않음" }) } : undefined; } }),
   Blob: class {
     constructor(parts) {
       this.text = parts.join("");
@@ -143,34 +144,35 @@ const serverStatus = () => ({
   const out = {};
   await settle();
   out.statusAtStart = serverStatus();
-  out.constants = evaluate(`({ thresholds: VERDICT_THRESHOLDS, levels: VERDICT_LEVELS, note: VERDICT_NOTE })`);
+  out.constants = evaluate(`({ thresholds: thresholds(), levels: VERDICT_LEVELS, note: VERDICT_NOTE })`);
 
-  // ── 순수 규칙: 결과 객체 → 판정 ──
-  const verdictOf = (ip, extra) => {
+  // ── 규칙: 서버(verdict.py)가 내는 판정을 화면이 읽은 모습 ──
+  const shown = (verdict) => evaluate(`computeVerdict(${JSON.stringify({ verdict })})`);
+  const verdictOf = (ip, ipClass) => {
     const sources = {};
     for (const name of enabled) if (FIXTURES[ip][name]) sources[name] = FIXTURES[ip][name];
-    const result = Object.assign({ ip, ip_class: "public", sources }, extra || {});
-    return evaluate(`computeVerdict(${JSON.stringify(result)})`);
+    return shown(serverVerdict(ipClass || "public", ipClass ? {} : sources, enabled));
   };
   out.rules = {};
   for (const ip of Object.keys(FIXTURES)) out.rules[ip] = verdictOf(ip);
-  out.rules.private = verdictOf("8.8.8.8", { ip_class: "private", sources: {} });
-  out.rules.reserved = verdictOf("8.8.8.8", { ip_class: "reserved", sources: {} });
-  out.rules.unclassified = verdictOf("8.8.8.8", { ip_class: null, sources: {} });
-  out.rules.oneSourceStillComing = evaluate(`computeVerdict(${JSON.stringify({ ip: "5.5.5.5", ip_class: "public", sources: { virustotal: FIXTURES["5.5.5.5"].virustotal } })})`);
-  out.rules.skippedSources = evaluate(`computeVerdict(${JSON.stringify({
-    ip: "2001:db8::1", ip_class: "public",
-    sources: { internetdb: ok(idb([])), dnsbl: { ok: false, skipped: "ipv6_unsupported" }, virustotal: { ok: false, skipped: "no_api_key" }, abuseipdb: ok(abuse(0)) },
-  })})`);
+  out.rules.private = verdictOf("8.8.8.8", "private");
+  out.rules.reserved = verdictOf("8.8.8.8", "reserved");
+  out.rules.oneSourceStillComing = shown(serverVerdict("public", { virustotal: FIXTURES["5.5.5.5"].virustotal }, enabled));
+  out.rules.skippedSources = shown(serverVerdict("public", {
+    internetdb: ok(idb([])), dnsbl: { ok: false, skipped: "ipv6_unsupported" }, virustotal: { ok: false, skipped: "no_api_key" }, abuseipdb: ok(abuse(0)),
+  }, enabled));
+  // 서버가 준 것이 판정 모양이 아니면 화면은 지어내지 않고 "조회 중"으로 둔다.
+  out.rules.garbage = [null, "danger", { level: "safe" }, { level: "danger", evidence: "x", missing: [1, "a"], reason: 3 }].map(shown);
   // 키가 없는 설치: 평판 소스 둘은 판정에 빠진다.
   setSources(SOURCES.filter((name) => !["virustotal", "abuseipdb"].includes(name)));
   out.rules.noKeysQuiet = verdictOf("8.8.8.8");
   out.rules.noKeysListed = verdictOf("3.3.3.3");
   setSources(SOURCES);
-  // 주의 항목 필터와 판정은 같은 기준이다: 필터에 걸리는 것 = 위험·주의.
+  // 주의 항목 필터는 서버 판정을 그대로 따른다: 필터에 걸리는 것 = 위험·주의.
   out.attentionMatchesVerdict = Object.keys(FIXTURES).map((ip) => {
-    const item = JSON.stringify({ result: { ip, ip_class: "public", sources: FIXTURES[ip] } });
-    return evaluate(`batchNeedsAttention(${item}) === ["danger", "warn"].includes(computeVerdict(${item}.result).level)`);
+    const verdict = serverVerdict("public", FIXTURES[ip], enabled);
+    const item = JSON.stringify({ result: { ip, ip_class: "public", sources: FIXTURES[ip], verdict } });
+    return evaluate(`batchNeedsAttention(${item})`) === ["danger", "warn"].includes(verdict.level);
   });
 
   // ── 단일 조회: 도착하는 중에는 "조회 중", 끝난 뒤 판정 ──

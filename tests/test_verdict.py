@@ -1,7 +1,8 @@
 """종합 판정(위험 / 주의 / 특이 신호 없음 / 판단 불가)과 상단 바 정리.
 
 화면 코드(static/app.js)를 node 에서 가짜 DOM·가짜 서버 응답으로 그대로 돌려 본다
-(tests/verdict_scenarios.js). 판정은 브라우저가 받은 결과로 계산하는 표시용 값이다 — 서버 쪽은 바뀐 것이 없다.
+(tests/verdict_scenarios.js). 판정은 서버(verdict.py)가 계산하고 화면은 보여 주기만 한다. 가짜 서버도 진짜 verdict.py 를 불러 판정을 낸다
+(tests/fake_verdict.js). 규칙 자체의 시험은 tests/test_verdict_server.py 에 있다.
 """
 import json
 import os
@@ -81,7 +82,7 @@ class TestLevels:
 
 class TestRules:
     def test_danger_at_the_virustotal_malicious_threshold(self, played):
-        assert played["constants"]["thresholds"]["vtMaliciousDanger"] == 5
+        assert played["constants"]["thresholds"]["vt_malicious_danger"] == 5
         assert verdict(played, "5.5.5.5") == ("danger", "위험", ["VT 5/92", "AbuseIPDB 0%", "블랙리스트 등재 없음"], [])
 
     def test_suspicious_engines_do_not_count_toward_danger(self, played):
@@ -90,7 +91,7 @@ class TestRules:
         assert level == "warn" and evidence[0] == "VT 7/92 (악성 4 · 의심 3)"
 
     def test_danger_at_the_high_abuseipdb_threshold(self, played):
-        assert played["constants"]["thresholds"]["abuseDanger"] == 75
+        assert played["constants"]["thresholds"]["abuse_danger"] == 75
         assert verdict(played, "7.7.7.7")[0] == "danger" and "AbuseIPDB 75%" in verdict(played, "7.7.7.7")[2]
         assert verdict(played, "7.7.7.4")[0] == "warn"  # 74%
 
@@ -123,7 +124,11 @@ class TestRules:
 
     def test_pending_until_every_verdict_source_has_arrived(self, played):
         assert verdict(played, "oneSourceStillComing") == ("pending", "조회 중", [], [])
-        assert verdict(played, "unclassified")[0] == "pending"
+
+    def test_screen_does_not_invent_a_verdict_from_odd_replies(self, played):
+        garbage = played["rules"]["garbage"]
+        assert [entry["level"] for entry in garbage[:3]] == ["pending"] * 3  # null, 글자, 모르는 단계
+        assert (garbage[3]["level"], garbage[3]["evidence"], garbage[3]["missing"], garbage[3]["reason"]) == ("danger", [], ["a"], "")
 
     def test_odd_values_from_outside_do_not_reach_the_text(self, played):
         assert verdict(played, "9.9.9.9")[2][0] == "VT 탐지 1건 (악성 0 · 의심 1)"  # engines 가 숫자가 아니었다
@@ -131,22 +136,28 @@ class TestRules:
 
 
 class TestOneSetOfThresholds:
-    def test_thresholds_live_in_one_constant(self, played, script):
+    def test_thresholds_come_from_the_server_config(self, played, script):
         assert played["constants"]["thresholds"] == {
-            "vtMaliciousDanger": 5, "abuseDanger": 75, "vtFlaggedWarn": 1, "abuseWarn": 25, "dnsblListedWarn": 1, "cveWarn": 1,
+            "vt_malicious_danger": 5, "abuse_danger": 75, "abuse_danger_with_reporters": 50, "abuse_reporters_min": 5,
+            "vt_flagged_warn": 1, "abuse_warn": 25, "dnsbl_listed_warn": 1, "cve_warn": 1,
         }
-        assert script.count("const VERDICT_THRESHOLDS") == 1 and "ABUSE_SCORE_WARN" not in script
+        # 화면 코드에는 기준값 표가 없다 — 서버 설정(/api/config 의 verdict.thresholds)에서 받아 쓴다.
+        assert "const VERDICT_THRESHOLDS" not in script and "ABUSE_SCORE_WARN" not in script
+        assert "state.config.verdict.thresholds" in function_body(script, "thresholds")
 
-    def test_badge_filter_and_verdict_read_the_same_values(self, script):
-        level = function_body(script, "signalLevel")
-        for name in ("vtMaliciousDanger", "abuseDanger", "vtFlaggedWarn", "abuseWarn", "dnsblListedWarn", "cveWarn"):
-            assert f"T.{name}" in level, name
-        assert not re.search(r">=\s*\d", level)  # 숫자를 직접 적지 않는다
-        assert "signalLevel(" in function_body(script, "batchNeedsAttention")
-        assert "signalLevel(metrics)" in function_body(script, "computeVerdict")
+    def test_screen_only_shows_what_the_server_decided(self, script):
+        assert "function signalLevel" not in script
+        body = function_body(script, "computeVerdict")
+        assert "result.verdict" in body and not re.search(r"[<>]=?\s*\d", body)  # 수치를 비교하지 않는다
+        assert "computeVerdict(item.result).level" in function_body(script, "batchNeedsAttention")
+        assert "sources" not in function_body(script, "batchNeedsAttention")
         view = function_body(script, "reputationView")
-        assert "VERDICT_THRESHOLDS.vtFlaggedWarn" in view and "VERDICT_THRESHOLDS.abuseWarn" in view
-        assert "VERDICT_THRESHOLDS.abuseWarn" in function_body(script, "buildBatchHead")
+        assert "thresholds().vt_flagged_warn" in view and "thresholds().abuse_warn" in view
+        assert "thresholds().abuse_warn" in function_body(script, "buildBatchHead")
+
+    def test_screen_sends_only_the_ip_when_asking(self, script):
+        asks = re.findall(r'api\("/api/verdict", \{ method: "POST", body: (\{[^}]*\}) \}\)', script)
+        assert asks == ["{ ip: item.result.ip }", "{ ip: result.ip }"]
 
     def test_attention_filter_is_exactly_danger_or_warn(self, played):
         assert played["attentionMatchesVerdict"] == [True] * 10
@@ -287,7 +298,8 @@ class TestServerStatus:
     def test_lookup_that_never_reached_the_server_ends_as_unknown_not_pending(self, played):
         line = played["verdictWhileDown"]
         assert (line["level"], line["label"]) == ("unknown", "판단 불가")
-        assert line["missing"] == "판정에 빠진 소스: VirusTotal(조회 불가), AbuseIPDB(조회 불가), 블랙리스트(조회 불가), 추정 CVE(조회 불가)"
+        # 화면이 대신 계산하지 않는다 — 판정을 받지 못했다고 적는다.
+        assert line["evidence"] == "서버에서 판정을 받지 못함" and line["missing"] is None
 
     def test_alert_goes_away_when_the_server_is_back(self, played):
         assert played["statusBack"] == {"state": "ok", "title": "서버 연결됨", "text": "서버 연결됨", "alertHidden": True, "alertText": ""}
@@ -355,10 +367,11 @@ class TestSafety:
         assert len(re.findall(r"<script", page)) == 2
         assert response.headers["Content-Security-Policy"].startswith("default-src 'self'")
 
-    def test_verdict_is_computed_in_the_browser_only(self):
-        # 서버 코드에는 판정이 없다 — 서버 쪽 규칙은 바뀌지 않았다.
-        for path in list(ROOT.glob("*.py")) + list((ROOT / "sources").glob("*.py")) + list((ROOT / "scanner").glob("*.py")):
-            assert "verdict" not in path.read_text(encoding="utf-8").lower(), path.name
+    def test_verdict_is_computed_on_the_server(self, script):
+        assert (ROOT / "verdict.py").exists()
+        app = (ROOT / "app.py").read_text(encoding="utf-8")
+        assert '@app.post("/api/verdict")' in app and "verdict_module.compute(ip_class, ledger.get(ip), sources.enabled())" in app
+        assert script.count('"/api/verdict"') == 2
 
     def test_readme_explains_the_verdict_and_its_limits(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")

@@ -6,6 +6,7 @@ const path = require("path");
 const vm = require("vm");
 
 const { Node, document, byId } = require("./fake_dom");
+const { withVerdict, compute: serverVerdict } = require("./fake_verdict");
 
 // ── 가짜 서버 ──
 const dnsbl = (...statuses) => statuses.map((status, i) => ({ list: `list${i}.example`, status, codes: [] }));
@@ -65,7 +66,7 @@ async function fakeFetch(url, init) {
 const blobs = [];
 const context = vm.createContext({
   document, Node, console, setTimeout, clearTimeout, setInterval, clearInterval, AbortController,
-  fetch: fakeFetch,
+  fetch: withVerdict(fakeFetch, { enabled: () => SOURCES, classOf: (ip) => (ip.startsWith("192.168.") ? "private" : "public"), log: (line) => requests.push(line) }),
   Blob: class {
     constructor(parts, options) {
       this.text = parts.join("");
