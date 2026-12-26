@@ -572,7 +572,7 @@ a:focus-visible {
 }
 
 .batch-table .col-asn {
-  min-width: 9rem;
+  min-width: 12rem; /* 아래에 특징 배지가 한 줄로 들어갈 만큼 */
 }
 
 .batch-table .col-ports {
