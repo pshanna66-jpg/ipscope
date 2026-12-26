@@ -239,7 +239,7 @@ class TestBatchColumn:
 class TestExport:
     def test_single_json_gains_a_verdict_and_nothing_else_changes(self, played):
         export = played["singleExport"]
-        assert export["keys"] == ["ip", "ip_class", "looked_up_at", "verdict", "active_scan", "sources"]
+        assert export["keys"] == ["ip", "ip_class", "looked_up_at", "verdict", "traits", "active_scan", "sources"]
         assert export["sourcesSame"] is True
         assert export["verdict"] == {
             "level": "warn", "label": "주의", "reason": "",
@@ -370,7 +370,7 @@ class TestSafety:
     def test_verdict_is_computed_on_the_server(self, script):
         assert (ROOT / "verdict.py").exists()
         app = (ROOT / "app.py").read_text(encoding="utf-8")
-        assert '@app.post("/api/verdict")' in app and "verdict_module.compute(ip_class, ledger.get(ip), sources.enabled())" in app
+        assert '@app.post("/api/verdict")' in app and "verdict_module.compute(ip_class, fetched, sources.enabled())" in app and "fetched = ledger.get(ip)" in app
         assert script.count('"/api/verdict"') == 2
 
     def test_readme_explains_the_verdict_and_its_limits(self):

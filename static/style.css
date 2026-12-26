@@ -1978,3 +1978,36 @@ body[data-view="home"] .entry-note {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+
+/* ── IP 특징 배지 (Tor 출구, VPN/프록시, 호스팅…) ── */
+.trait-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 0;
+}
+
+.band-traits {
+  flex-basis: 100%;
+}
+
+.band-traits .badge {
+  padding: 0.2rem 0.7rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.trait-row-small {
+  margin-top: 0.25rem;
+}
+
+.trait-row-small .badge {
+  padding: 0.05rem 0.4rem;
+  font-size: 0.6875rem;
+}
+
+/* 차단하면 정상 서비스가 막힐 수 있는 대상 (CDN·공용 서비스) */
+.badge-care {
+  background: var(--passive-bg);
+  color: var(--passive-fg);
+}

@@ -81,7 +81,7 @@ RDAP_MAX_REDIRECTS = 5
 RDAP_MAX_BYTES = 1_000_000  # 응답 본문 크기 상한 (정상 응답은 수십 KB 이하)
 # ip-api 무료 엔드포인트는 HTTPS를 지원하지 않는다. 조회 IP가 평문으로 노출된다.
 IPAPI_URL = "http://ip-api.com/json/{ip}"
-IPAPI_FIELDS = "status,message,country,city,isp,org,as,asname,reverse,hosting,proxy,query"
+IPAPI_FIELDS = "status,message,country,city,isp,org,as,asname,reverse,hosting,proxy,mobile,query"
 # 평문 노출이 곤란하면 .env 에서 ENABLE_IPAPI=false 로 끈다.
 ENABLE_IPAPI = _env_flag("ENABLE_IPAPI", True)
 

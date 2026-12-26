@@ -36,6 +36,12 @@ const FIXTURES = {
   "9.9.9.9": { ...quiet, virustotal: ok(vt(0, 1, HOSTILE)) }, // 주의: 의심 1. engines 에 이상한 값
 };
 
+// 특징 배지 확인용 (판정 규칙 표에는 넣지 않는다): 프록시이면서 호스팅, Shodan 태그에 스캐너와 이상한 값.
+const EXTRA = {
+  "6.6.6.7": { ...quiet, ipapi: ok({ as: "AS64500", org: "Example", country: "DE", proxy: true, hosting: true, mobile: false }), internetdb: ok({ ...idb([]), tags: ["scanner", HOSTILE] }), abuseipdb: ok({ ...abuse(0), usage_type: "Content Delivery Network", is_tor: false }) },
+};
+const traitsOf = (node) => node.children.filter((child) => child.className.split(" ").includes("trait")).map((badge) => [badge.getAttribute("data-trait"), badge.textContent, badge.className, badge.getAttribute("title")]);
+
 let enabled = SOURCES;
 let network = "up"; // up | down | rejected
 const gates = {};
@@ -65,7 +71,7 @@ async function fakeFetch(url, init) {
   const ipClass = classOf(body.ip);
   if (ipClass !== "public") return reply(200, { ok: false, skipped: ipClass === "private" ? "private_ip" : "reserved_ip", ip: body.ip, ip_class: ipClass });
   if (gates[body.ip]) await gates[body.ip].promise;
-  const fixture = FIXTURES[body.ip][name] || ok(name === "ipapi" ? { as: "AS64500", org: "Example", country: "KR" } : { found: false });
+  const fixture = (FIXTURES[body.ip] || EXTRA[body.ip])[name] || ok(name === "ipapi" ? { as: "AS64500", org: "Example", country: "KR" } : { found: false });
   return reply(200, Object.assign({ ip: body.ip, ip_class: "public" }, fixture));
 }
 
@@ -194,6 +200,19 @@ const serverStatus = () => ({
   await lookup("9.9.9.9");
   out.singleHostile = verdictLine();
 
+  // ── IP 특징 배지: 상단 띠와 요약 카드 ──
+  out.traitsQuiet = { band: traitsOf(byId("band-traits")), hidden: byId("band-traits").hidden };
+  await lookup("192.168.0.1");
+  out.traitsPrivate = traitsOf(byId("band-traits"));
+  await lookup("6.6.6.7");
+  out.traits = {
+    band: traitsOf(byId("band-traits")), hidden: byId("band-traits").hidden,
+    summary: traitsOf(summaryBody().children.find((node) => node.className === "badge-row")),
+    exported: evaluate("buildExportObject().traits"),
+    csv: evaluate("buildCsv()").split("\r\n").map((line) => line.split(",")).filter((row) => row[1] === "traits").map((row) => [row[6], row[7]]),
+    level: verdictLine().level,
+  };
+
   // 내보내기 (단일): 판정과 근거가 들어가고 나머지는 그대로다.
   await lookup("3.3.3.3");
   out.singleExport = evaluate(`(() => {
@@ -219,6 +238,13 @@ const serverStatus = () => ({
   await settle();
   out.batchDone = batchVerdicts();
   out.batchSpans = rows().filter((tr) => tr.children.length === 4).map((tr) => [tr.children[0].textContent, tr.children[2].getAttribute("colspan")]);
+  out.batchTraits = rows().filter((tr) => tr.children.length > 4).map((tr) => {
+    const cell = tr.children.find((td) => td.className === "col-asn");
+    const row = cell.children.find((child) => child.className.split(" ").includes("trait-row"));
+    return [tr.children[0].textContent, row ? traitsOf(row).map((trait) => trait[0]) : []];
+  });
+  out.batchTraitCell = traitsOf(evaluate(`batchTraits({ traits: [{ key: "tor", label: "Tor 출구", tone: "caution", basis: [] }, { key: "country", label: "DE" }, { key: 5 }, null, { key: "x", label: "${HOSTILE.replace(/"/g, '\\"')}", tone: "weird" }] })`)).map((trait) => trait.slice(0, 3));
+  out.batchNoTraits = evaluate("batchTraits({ traits: [{ key: 'country', label: 'DE' }] })");
   out.batchHead = byId("batch-head").children.map((th) => th.getAttribute("data-column")).slice(0, 3);
   out.batchCycle = [];
   for (let i = 0; i < 3; i += 1) {

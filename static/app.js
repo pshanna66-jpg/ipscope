@@ -1492,8 +1492,8 @@ function renderSummary() {
   } else {
     badges.append(...reputationBadges());
   }
-  if (ia && ia.hosting) badges.append(h("span", { class: "badge badge-passive" }, "호스팅/데이터센터"));
-  if (ia && ia.proxy) badges.append(h("span", { class: "badge badge-warn" }, "프록시/VPN/Tor"));
+  // 특징 배지 (서버가 뽑은 것). 사설·예약은 바로 위에서, 국가는 아래 위치 줄에서 이미 보여 준다.
+  badges.append(...traitBadges(result, ["private", "reserved", "country"]));
   if (scanPerformed()) badges.append(h("span", { class: "badge badge-active" }, dot(true), "능동 스캔 수행"));
 
   const location = ia ? [ia.country, ia.city].filter(Boolean).join(" · ") : null;
@@ -1597,6 +1597,9 @@ function renderBand() {
   const detail = verdictDetailText(verdict);
   $("band-verdict").replaceChildren(h("span", { class: "sr-only" }, "종합 판정: "), verdictBadge(verdict));
   $("band-verdict").setAttribute("title", detail ? `${detail} — ${VERDICT_NOTE}` : VERDICT_NOTE);
+  const traits = traitBadges(result);
+  $("band-traits").replaceChildren(...(traits.length ? [h("span", { class: "sr-only" }, "IP 특징: "), ...traits] : []));
+  $("band-traits").hidden = traits.length === 0;
 
   const metrics = resultMetrics(result);
   const vt = source("virustotal");
@@ -1743,7 +1746,8 @@ function onSourceResult(seq, name, status, body) {
   if (VERDICT_SOURCES[name]) state.result.verdict = null; // 근거가 바뀌었으니 판정을 다시 받는다
   settle(name);
   renderAll();
-  if (!state.result.verdict) requestVerdict(seq);
+  // 특징 배지에 쓰는 소스가 판정 뒤에 도착해도 다시 받아 온다 (판정 표시는 그대로 둔 채로).
+  if (!state.result.verdict || TRAIT_SOURCES.includes(name)) requestVerdict(seq);
   if (quotaTouched(name, status, body)) refreshQuota();
 }
 
@@ -1908,6 +1912,7 @@ async function runBatch(batch) {
     const judged = await api("/api/verdict", { method: "POST", body: { ip: item.result.ip } });
     if (!alive()) return;
     item.result.verdict = receivedVerdict(judged.status, judged.body);
+    item.result.traits = judged.status === 200 && Array.isArray(judged.body.traits) ? judged.body.traits : [];
     item.note = "";
     item.status = "done";
   }
@@ -2104,6 +2109,35 @@ function computeVerdict(result) {
 }
 
 // 판정에 쓰는 소스가 모두 도착했는가 (꺼져 있거나 키가 없는 소스는 기다리지 않는다).
+// ── IP 특징 배지 (Tor 출구, VPN/프록시, 호스팅, 모바일망, 스캐너, CDN…) ──
+// 서버(traits.py)가 받아 온 소스 결과에서 뽑아 /api/verdict 답에 함께 준다. 화면은 보여 주기만 한다.
+// 판정과는 따로다 — 특징은 설명일 뿐이다. 글자는 텍스트로만 들어간다.
+const TRAIT_TONES = { caution: "badge badge-warn", care: "badge badge-care", neutral: "badge" };
+const TRAIT_SOURCES = ["ipapi", "internetdb", "abuseipdb"];
+function traitList(result) {
+  const given = result && Array.isArray(result.traits) ? result.traits : [];
+  return given
+    .filter((trait) => trait && typeof trait === "object" && typeof trait.key === "string" && typeof trait.label === "string" && trait.label)
+    .map((trait) => ({
+      key: trait.key,
+      label: trait.label,
+      tone: Object.prototype.hasOwnProperty.call(TRAIT_TONES, trait.tone) ? trait.tone : "neutral",
+      basis: Array.isArray(trait.basis) ? trait.basis.filter((name) => typeof name === "string") : [],
+    }));
+}
+function traitNote() {
+  return (state.config && state.config.traits && typeof state.config.traits.note === "string" && state.config.traits.note) || "";
+}
+// 배지들. skip 에 든 종류는 뺀다 (예: 국가 열이 따로 있는 표에서는 국가 배지를 뺀다).
+function traitBadges(result, skip) {
+  return traitList(result)
+    .filter((trait) => !(skip || []).includes(trait.key))
+    .map((trait) => {
+      const basis = trait.basis.length ? `근거: ${trait.basis.join(", ")}. ` : "";
+      return h("span", { class: `${TRAIT_TONES[trait.tone]} trait`, "data-trait": trait.key, title: `${basis}${traitNote()}`.trim() || null }, trait.label);
+    });
+}
+
 // /api/verdict 의 답을 판정으로. 서버가 판정을 주지 못했으면(연결 끊김, 거부, 서버가 받지 못한 소스가 있음)
 // "조회 중"에 머물지 않고 판단 불가로 적는다 — 화면이 대신 계산하지는 않는다.
 function receivedVerdict(status, body) {
@@ -2125,6 +2159,7 @@ function requestVerdict(seq) {
   api("/api/verdict", { method: "POST", body: { ip: result.ip } }).then(({ status, body }) => {
     if (seq !== state.seq || state.result !== result || result.verdictTicket !== ticket) return;
     result.verdict = receivedVerdict(status, body);
+    result.traits = status === 200 && body && Array.isArray(body.traits) ? body.traits : [];
     renderAll();
   });
 }
@@ -2339,6 +2374,12 @@ function batchVerdictCell(item) {
   return badge;
 }
 
+// 일괄 표: ASN 칸 아래에 특징 배지를 작게 단다. 국가는 열이 따로 있어 뺀다. 없으면 아무것도 넣지 않는다.
+function batchTraits(result) {
+  const badges = traitBadges(result, ["country"]);
+  return badges.length ? h("div", { class: "trait-row trait-row-small" }, badges) : null;
+}
+
 function batchRow(batch, item, index) {
   const ready = !batch.running && item.status === "done";
   const detail = h("button", { type: "button", class: "button button-small", disabled: !ready }, "자세히");
@@ -2383,7 +2424,7 @@ function batchRow(batch, item, index) {
     ipCell,
     verdictCell,
     h("td", { class: "col-status" }, batchStatusCell(item)),
-    h("td", { class: "col-asn" }, ipapiOrRdap((data) => data.as || data.org)),
+    h("td", { class: "col-asn" }, ipapiOrRdap((data) => data.as || data.org), batchTraits(item.result)),
     h("td", { class: "col-country" }, ipapiOrRdap((data) => data.country)),
     h("td", { class: "col-ports mono" }, batchCell(item, "internetdb", (data) => {
       if (!data.found) return h("span", { class: "muted nowrap" }, "기록 없음");
@@ -2617,6 +2658,7 @@ function buildExportObject(target) {
     ip_class: result.ip_class,
     looked_up_at: result.looked_up_at,
     verdict: exportVerdict(result), // 화면의 종합 판정과 같은 값 (참고용)
+    traits: traitList(result).map((trait) => ({ key: trait.key, label: trait.label, basis: trait.basis })), // IP 특징 배지
     active_scan: result.active_scan,
     sources: result.sources,
   };
@@ -2657,6 +2699,8 @@ function csvLines(result, lines) {
   if (verdict.reason) addVerdict("reason", verdict.reason);
   for (const text of verdict.evidence) addVerdict("evidence", text);
   for (const text of verdict.missing) addVerdict("missing", text);
+  // IP 특징 배지: source 는 "traits". field 가 종류(tor, vpn…), value 가 화면에 보이는 글자다.
+  for (const trait of traitList(result)) lines.push([result.ip, "traits", "derived", "", result.looked_up_at, "", trait.key, trait.label]);
   for (const [name, item] of Object.entries(result.sources)) {
     const base = [result.ip, name, item.origin, item.cached, item.fetched_at];
     const rows = [];

@@ -281,7 +281,7 @@ class TestIpApi:
         assert_common_fields(result, ok=True)
         assert http.urls == [
             "http://ip-api.com/json/8.8.8.8"
-            "?fields=status,message,country,city,isp,org,as,asname,reverse,hosting,proxy,query"
+            "?fields=status,message,country,city,isp,org,as,asname,reverse,hosting,proxy,mobile,query"
         ]
         data = result["data"]
         assert data["asn"] == "AS15169"

@@ -19,6 +19,7 @@ import config
 import keystore
 import security
 import sources
+import traits as traits_module
 import verdict as verdict_module
 from scanner import bulkscan, nmapscan, portscan
 
@@ -181,6 +182,7 @@ def create_app(
                     "sources": list(verdict_module.SOURCES),
                     "note": verdict_module.NOTE,
                 },
+                "traits": {"note": traits_module.NOTE},
                 # 하루 단위 한도가 있는 소스의 남은 호출 횟수(이 앱이 센 값).
                 "quota": {
                     name: left
@@ -263,6 +265,9 @@ def create_app(
                         sources.enabled(),
                         stored=True,
                     ),
+                    "traits": traits_module.compute(
+                        "public", {name: {"ok": True, "data": snapshot.get("data")} for name, snapshot in row["sources"].items()}
+                    ),
                     "sources": {
                         name: {"ok": True, "data": snapshot.get("data"), "fetched_at": snapshot.get("fetched_at")}
                         for name, snapshot in row["sources"].items()
@@ -317,8 +322,12 @@ def create_app(
         except ValueError:
             return reject(400, "올바른 IP 주소가 아님 (호스트명·URL·포트·대역은 입력할 수 없음)")
         ip_class = security.classify_ip(ip)
-        result = verdict_module.compute(ip_class, ledger.get(ip), sources.enabled())
-        return jsonify({"ok": True, "ip": ip, "ip_class": ip_class, "verdict": result})
+        fetched = ledger.get(ip)
+        result = verdict_module.compute(ip_class, fetched, sources.enabled())
+        # 특징 배지(Tor, VPN, 호스팅…)도 같은 결과에서 뽑는다. 판정과는 따로이고, 지금까지 받은 것만으로 낸다.
+        return jsonify(
+            {"ok": True, "ip": ip, "ip_class": ip_class, "verdict": result, "traits": traits_module.compute(ip_class, fetched)}
+        )
 
     # ── 능동 스캔 (스펙 4.2, 5장) ─────────────────────────────────────
     # 대상에 직접 접속한다. confirm: true 가 없으면 절대 시작하지 않는다.

@@ -56,6 +56,7 @@ def lookup(ip: str) -> dict:
         "reverse": base.text(body.get("reverse")),
         "hosting": body.get("hosting") if isinstance(body.get("hosting"), bool) else None,
         "proxy": body.get("proxy") if isinstance(body.get("proxy"), bool) else None,
+        "mobile": body.get("mobile") if isinstance(body.get("mobile"), bool) else None,
         "plaintext": True,
     }
     return base.ok(data, indicators.build([("asn", asn), ("domain", data["reverse"])]))
