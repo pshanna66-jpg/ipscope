@@ -75,13 +75,22 @@ def scan_manager():
 
 
 @pytest.fixture()
-def app(log_file, scan_manager, tmp_path):
+def bulk_manager():
+    """기본값: 엔진이 없는 대량 스캔 관리자 — 어떤 테스트도 실수로 실제 스캔을 띄우지 못한다. 대량 스캔 테스트에서 덮어쓴다."""
+    from scanner import bulkscan
+
+    return bulkscan.BulkManager(engine=None)
+
+
+@pytest.fixture()
+def app(log_file, scan_manager, bulk_manager, tmp_path):
     application = create_app(
         keys_file=str(tmp_path / "keys.json"),  # 실제 keys.json 은 읽지도 쓰지도 않는다
         port=TEST_PORT,
         token=TEST_TOKEN,
         log_file=str(log_file),
         scan_manager=scan_manager,
+        bulk_manager=bulk_manager,
         use_cache=False,  # 캐시 테스트(test_cache.py)만 임시 파일로 켠다. 실제 cache.sqlite 는 건드리지 않는다
     )
 

@@ -114,3 +114,29 @@ def scan_end(job: dict) -> None:
         progress.get("total", 0),
         len(job.get("ports", [])),
     )
+
+
+def bulk_scan_start(job: dict, ips) -> None:
+    """대량 포트 스캔 시작. 무엇을 스캔했는지 나중에 확인할 수 있게 대상 IP 도 100개씩 나눠 남긴다."""
+    _logger.info(
+        "bulk_scan_start job=%s scope=%s hosts=%d ports=%d private=%d origin=active active_scan=yes",
+        job.get("job_id"),
+        job.get("scope"),
+        job.get("hosts_total", 0),
+        job.get("ports", 0),
+        job.get("private", 0),
+    )
+    ips = list(ips)
+    for start in range(0, len(ips), 100):
+        _logger.info("bulk_scan_targets job=%s ips=%s", job.get("job_id"), ",".join(ips[start : start + 100]))
+
+
+def bulk_scan_end(job: dict) -> None:
+    _logger.info(
+        "bulk_scan_end job=%s status=%s hosts=%d/%d open_hosts=%d origin=active active_scan=yes",
+        job.get("job_id"),
+        job.get("status"),
+        job.get("hosts_done", 0),
+        job.get("hosts_total", 0),
+        job.get("open_hosts", 0),
+    )

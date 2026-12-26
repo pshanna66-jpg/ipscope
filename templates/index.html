@@ -72,6 +72,44 @@
       <p id="recent-note" class="muted small guide-foot">이 PC의 캐시 파일(cache.sqlite)에서 읽습니다. 브라우저에는 조회 기록을 저장하지 않습니다. 판정은 그때 저장된 결과로 계산한 참고용 값입니다.</p>
     </div>
     </div>
+    <details id="bulk-panel" class="card guide-details bulk-details">
+      <summary><h2 id="bulk-title">대량 포트 스캔</h2> <span class="badge badge-active">능동</span> <span id="bulk-summary" class="muted small"></span></summary>
+      <p class="muted small bulk-note">IP 수천 개의 포트가 열려 있는지 한꺼번에 확인합니다(TCP 접속만 시도). 대상에 직접 접속하므로 이 PC의 IP가 대상 서버 로그에 남습니다. 직접 관리하거나 허락을 받은 대상에만 쓰세요.</p>
+      <p id="bulk-unavailable" class="notice" hidden>스캔 엔진이 아직 없습니다. Go를 설치한 뒤 시작 파일(start.sh / start.bat)을 다시 실행하면 자동으로 만들어집니다.</p>
+      <label class="sr-only" for="bulk-input">스캔할 IP 목록</label>
+      <textarea id="bulk-input" class="bulk-input mono" rows="5" spellcheck="false" autocapitalize="off" autocomplete="off"
+                placeholder="IP 주소를 줄바꿈·쉼표·공백으로 구분해 넣으세요"></textarea>
+      <div class="bulk-controls">
+        <label class="sr-only" for="bulk-scope">스캔 범위</label>
+        <select id="bulk-scope" class="select"></select>
+        <button id="bulk-start" type="button" class="button button-danger">스캔 준비</button>
+        <span id="bulk-count" class="muted small" role="status"></span>
+      </div>
+      <p id="bulk-error" class="form-error" role="alert" hidden></p>
+      <ul id="bulk-error-items" class="bulk-error-items mono small" hidden></ul>
+      <div id="bulk-status" class="scan-status" hidden>
+        <progress id="bulk-progress" value="0" max="1" aria-label="대량 스캔 진행률"></progress>
+        <span id="bulk-text" role="status"></span>
+        <button id="bulk-cancel" type="button" class="button button-small">취소</button>
+      </div>
+      <div id="bulk-result" hidden>
+        <div class="bulk-result-head">
+          <span id="bulk-result-text" class="small" role="status"></span>
+          <span class="batch-actions">
+            <button id="bulk-json" type="button" class="button button-small">JSON</button>
+            <button id="bulk-csv" type="button" class="button button-small">CSV</button>
+          </span>
+        </div>
+        <div class="table-wrap bulk-table-wrap" role="region" aria-label="대량 스캔 결과 표" tabindex="0">
+          <table class="batch-table bulk-table">
+            <thead><tr><th scope="col">IP</th><th scope="col">구분</th><th scope="col">열린 포트</th></tr></thead>
+            <tbody id="bulk-rows"></tbody>
+          </table>
+        </div>
+        <p id="bulk-more" class="muted small" hidden></p>
+        <p class="muted small">열린 포트가 있는 IP만 나옵니다. IP를 누르면 그 IP를 패시브로 조회합니다.</p>
+      </div>
+    </details>
     <details class="card guide-details">
       <summary><h2 id="guide-title">사용 방법</h2></summary>
       <ul class="guide-list" aria-labelledby="guide-title">
@@ -232,7 +270,29 @@
     </div>
   </div>
 
+  <div id="bulk-modal" class="modal" hidden>
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="bulk-modal-title">
+      <h2 id="bulk-modal-title">대량 포트 스캔 확인</h2>
+      <p class="modal-warning">아래 모든 대상에 이 PC가 직접 접속합니다. 이 PC의 IP가 대상 서버 로그에 남습니다. 권한이 있는 대상이거나 분석 전용 환경에서만 진행하세요.</p>
+      <p id="bulk-modal-internal" class="notice" hidden></p>
+      <dl class="kv">
+        <dt>대상</dt><dd id="bulk-modal-hosts"></dd>
+        <dt>범위</dt><dd id="bulk-modal-scope"></dd>
+        <dt>접속 시도</dt><dd id="bulk-modal-total"></dd>
+      </dl>
+      <label class="toggle bulk-agree" for="bulk-modal-agree">
+        <input id="bulk-modal-agree" type="checkbox" autocomplete="off">
+        모든 대상에 대해 스캔할 권한이 있습니다
+      </label>
+      <div class="modal-actions">
+        <button id="bulk-modal-cancel" type="button" class="button">취소</button>
+        <button id="bulk-modal-confirm" type="button" class="button button-danger" disabled>스캔 실행</button>
+      </div>
+    </div>
+  </div>
+
   <script src="{{ url_for('static', filename='retry.js') }}"></script>
   <script src="{{ url_for('static', filename='app.js') }}"></script>
+  <script src="{{ url_for('static', filename='bulk.js') }}"></script>
 </body>
 </html>

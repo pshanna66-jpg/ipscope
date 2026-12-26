@@ -29,6 +29,18 @@ if not exist ".venv\Scripts\python.exe" (
   )
 )
 
+rem Bulk port scan engine (optional): built once when Go is installed. Without it only that feature is shown as unavailable.
+where go >nul 2>nul
+if not errorlevel 1 if not exist "bin\ipscope-scan.exe" (
+  echo 대량 포트 스캔 엔진을 빌드합니다...
+  if not exist bin mkdir bin
+  pushd goscan
+  set GOTOOLCHAIN=local
+  go build -trimpath -ldflags "-s -w" -o ..\bin\ipscope-scan.exe .
+  if errorlevel 1 echo 엔진을 빌드하지 못했습니다. 대량 포트 스캔 없이 계속합니다.
+  popd
+)
+
 set IPSCOPE_OPEN=1
 ".venv\Scripts\python.exe" app.py
 echo IPScope가 종료되었습니다.

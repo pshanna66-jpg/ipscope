@@ -26,5 +26,20 @@ if [ ! -x .venv/bin/python ]; then
   fi
 fi
 
+# 대량 포트 스캔 엔진(선택): Go 가 설치돼 있으면 한 번 빌드한다. 없으면 건너뛰고, 그 기능만 화면에 "사용 불가"로 나온다.
+GO=""
+for candidate in go "$HOME/.local/go/bin/go" /usr/local/go/bin/go /opt/homebrew/bin/go; do
+  if command -v "$candidate" >/dev/null 2>&1; then
+    GO="$candidate"
+    break
+  fi
+done
+if [ -n "$GO" ] && { [ ! -x bin/ipscope-scan ] || [ goscan/main.go -nt bin/ipscope-scan ]; }; then
+  echo "대량 포트 스캔 엔진을 빌드합니다…"
+  mkdir -p bin
+  (cd goscan && GOTOOLCHAIN=local "$GO" build -trimpath -ldflags "-s -w" -o ../bin/ipscope-scan .) \
+    || echo "엔진을 빌드하지 못했습니다. 대량 포트 스캔 없이 계속합니다."
+fi
+
 IPSCOPE_OPEN=1 .venv/bin/python app.py
 read -r -p "IPScope가 종료되었습니다. Enter 키를 누르면 닫힙니다."

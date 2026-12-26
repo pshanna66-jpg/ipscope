@@ -478,7 +478,7 @@ class TestRecentList:
 class TestStyleAndSafety:
     def test_no_html_injection_paths_or_inline_code(self, script, page):
         assert "innerHTML" not in script and "insertAdjacentHTML" not in script and "document.write" not in script
-        assert page.count("<script") == 2 and "<style" not in page and " style=" not in page
+        assert page.count("<script") == 3 and "<style" not in page and " style=" not in page
         assert not re.search(r"\son[a-z]+=", page)
 
     def test_new_blocks_use_theme_variables_only(self, css):

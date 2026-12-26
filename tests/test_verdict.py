@@ -364,7 +364,7 @@ class TestSafety:
         page = response.get_data(as_text=True)
         assert "<script>" not in page and "<style" not in page and " style=" not in page
         assert not re.search(r"\son[a-z]+=", page)
-        assert len(re.findall(r"<script", page)) == 2
+        assert len(re.findall(r"<script", page)) == 3
         assert response.headers["Content-Security-Policy"].startswith("default-src 'self'")
 
     def test_verdict_is_computed_on_the_server(self, script):

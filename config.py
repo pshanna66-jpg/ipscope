@@ -262,6 +262,35 @@ NMAP_TIMEOUT = 3600.0  # 이 시간을 넘기면 중단한다(초)
 NMAP_PORT_COUNT = 65535
 SCAN_SCOPE_LABELS[NMAP_SCOPE] = "nmap 전체 포트 (-sV)"
 
+# ── 대량 포트 스캔 (Go 엔진, goscan/) ──────────────────────────────────
+# IP 수천 개의 포트를 한꺼번에 확인한다. bin/ 에 빌드된 엔진이 있을 때만 쓸 수 있다 (start.sh 가 Go 가 있으면 빌드).
+BULK_SCAN_BINARY = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "bin", "ipscope-scan" + (".exe" if os.name == "nt" else "")
+)
+BULK_SCAN_SCOPES = ("common", "top100")  # nmap 전체 포트는 대량 스캔에 쓰지 않는다
+BULK_SCAN_WORKERS = 2000  # 동시에 열어 두는 접속 수의 상한. 실제 속도는 아래 BULK_SCAN_RATE 가 정한다
+BULK_SCAN_TIMEOUT = 3600.0  # 이 시간을 넘기면 중단한다(초)
+BULK_SCAN_LINE_MAX = 65536  # 엔진이 내놓는 한 줄의 최대 길이(바이트)
+
+
+def parse_bulk_setting(name: str, value, default: int, low: int, high: int) -> int:
+    """대량 스캔 설정값 하나. 비어 있으면 기본값, 범위 안의 정수가 아니면 ValueError."""
+    text = (value or "").strip()
+    if not text:
+        return default
+    if not (text.isascii() and text.isdigit()) or not low <= int(text) <= high:
+        raise ValueError(f"{name} 값이 올바르지 않습니다: {text[:20]!r} — {low}–{high} 사이의 숫자를 넣거나 비워 두세요(기본 {default}).")
+    return int(text)
+
+
+try:
+    # 한 번에 스캔할 수 있는 IP 수
+    BULK_SCAN_MAX_IPS = parse_bulk_setting("IPSCOPE_BULK_SCAN_MAX_IPS", os.environ.get("IPSCOPE_BULK_SCAN_MAX_IPS"), 5000, 1, 65536)
+    # 1초에 새로 시작하는 접속 수의 상한
+    BULK_SCAN_RATE = parse_bulk_setting("IPSCOPE_BULK_SCAN_RATE", os.environ.get("IPSCOPE_BULK_SCAN_RATE"), 1000, 1, 100000)
+except ValueError as _bulk_error:
+    raise SystemExit(f"IPScope를 시작할 수 없습니다. {_bulk_error}") from None
+
 SCAN_CONNECT_TIMEOUT = 1.5  # 포트별 connect 타임아웃(초)
 SCAN_MAX_WORKERS = 100
 SCAN_JOB_TTL = 600  # 끝난 스캔 작업을 메모리에 두는 시간(초)

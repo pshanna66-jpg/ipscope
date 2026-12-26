@@ -20,7 +20,7 @@ import keystore
 import security
 import sources
 import verdict as verdict_module
-from scanner import nmapscan, portscan
+from scanner import bulkscan, nmapscan, portscan
 
 
 def create_app(
@@ -32,6 +32,7 @@ def create_app(
     use_cache: Optional[bool] = None,
     access_gate: Optional[bool] = None,
     keys_file: Optional[str] = None,
+    bulk_manager: Optional[bulkscan.BulkManager] = None,
 ) -> Flask:
     app = Flask(__name__)
     app.debug = False
@@ -39,6 +40,11 @@ def create_app(
     # nmap 은 기동할 때 한 번 찾는다. 없으면 nmap 스캔 범위는 목록에 나오지 않고 요청해도 거부된다.
     scans = scan_manager or portscan.ScanManager(on_finish=audit.scan_end, nmap_path=nmapscan.find())
     app.extensions["ipscope_scans"] = scans
+    # 대량 포트 스캔 (Go 엔진). 엔진은 기동할 때 한 번 찾는다. 없으면 화면에 "사용할 수 없음"으로 나오고 요청도 거부된다.
+    bulk = bulk_manager or bulkscan.BulkManager(on_finish=audit.bulk_scan_end)
+    app.extensions["ipscope_bulk"] = bulk
+    # 요청 본문 상한. 가장 큰 것이 대량 스캔의 IP 목록이다.
+    app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 * 1024
     # 패시브 소스 결과 캐시 (스펙 8장). 능동 스캔은 이 캐시를 거치지 않는다.
     if cache is None and (config.CACHE_ENABLED if use_cache is None else use_cache):
         cache = cache_module.Cache(
@@ -159,6 +165,15 @@ def create_app(
                     for name, ports in scans.scopes.items()
                 ],
                 "batch": {"max_ips": config.BATCH_MAX_IPS, "passive_only": True},
+                # 대량 포트 스캔 (Go 엔진). 엔진 경로는 내보내지 않는다.
+                "bulk_scan": {
+                    "available": bulk.available,
+                    "max_ips": bulk.max_ips,
+                    "scopes": [
+                        {"name": name, "label": config.SCAN_SCOPE_LABELS.get(name, name), "ports": len(ports)}
+                        for name, ports in bulk.scopes.items()
+                    ],
+                },
                 # 판정 기준과 단계 이름. 판정 자체는 /api/verdict 가 계산한다 — 화면은 계산하지 않는다.
                 "verdict": {
                     "thresholds": dict(config.VERDICT_THRESHOLDS),
@@ -361,6 +376,94 @@ def create_app(
         if job is None:
             return reject(404, "스캔 작업을 찾을 수 없음 (끝난 지 오래됐거나 없는 작업)")
         return jsonify(job.snapshot())
+
+    # ── 대량 포트 스캔 (Go 엔진) ──────────────────────────────────────
+    # 여러 IP에 직접 접속한다. 단일 스캔과 같이 confirm: true 가 없으면 절대 시작하지 않는다.
+    def bulk_refusal(refused):
+        message = {
+            "empty": "스캔할 IP 가 없음",
+            "too_many": f"IP 가 너무 많음 (한 번에 최대 {bulk.max_ips}개)",
+            "invalid": f"올바른 IP 주소가 아닌 항목이 {refused.count}개 있음 (호스트명·URL·포트·대역은 넣을 수 없음)",
+            "reserved": f"루프백·링크로컬·멀티캐스트·예약 대역은 스캔할 수 없음 ({refused.count}개)",
+        }[refused.reason]
+        return jsonify({"ok": False, "error": message, "reason": refused.reason, "items": refused.items}), 400
+
+    @app.post("/api/bulk-scan")
+    def api_bulk_start():
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return reject(400, '요청 본문은 {"ips": ["..."], "scope": "...", "confirm": true} 형식이어야 함')
+        if body.get("confirm") is not True:
+            return reject(400, "능동 스캔은 확인(confirm: true)이 있어야 실행됨")
+        try:
+            job = bulk.start(body.get("ips"), body.get("scope"), on_start=audit.bulk_scan_start)
+        except bulkscan.BulkUnavailable:
+            return reject(503, "대량 스캔 엔진이 없음 (Go 로 빌드해야 함 — README 참고)")
+        except bulkscan.UnknownScope:
+            return reject(400, "알 수 없는 스캔 범위 (" + ", ".join(bulk.scopes) + " 중 하나)")
+        except bulkscan.BulkBusy as busy:
+            return jsonify({"ok": False, "error": "이미 진행 중인 대량 스캔이 있음", "job_id": busy.job_id}), 409
+        except bulkscan.BulkRejected as refused:
+            return bulk_refusal(refused)
+        snapshot = job.snapshot(after=0)
+        response = {
+            "ok": True,
+            "job_id": job.id,
+            "status": bulkscan.RUNNING,  # 시작 기록과 같은 시점의 상태
+            "scope": job.scope,
+            "ports": snapshot["ports"],
+            "hosts_total": snapshot["hosts_total"],
+            "total": snapshot["progress"]["total"],
+            "private": snapshot["private"],
+        }
+        if snapshot["private"]:
+            response["warning"] = "internal_target"  # 내부망 대상이 섞여 있다
+        return jsonify(response), 202
+
+    @app.post("/api/bulk-scan/check")
+    def api_bulk_check():
+        """대상 목록을 검증만 한다 (확인 창에 보여 줄 숫자). 아무 데도 접속하지 않고 작업도 만들지 않는다."""
+        body = request.get_json(silent=True)
+        scope = body.get("scope") if isinstance(body, dict) else None
+        if not isinstance(scope, str) or scope not in bulk.scopes:
+            return reject(400, "알 수 없는 스캔 범위 (" + ", ".join(bulk.scopes) + " 중 하나)")
+        try:
+            targets = bulkscan.check_targets(body.get("ips"), bulk.max_ips)
+        except bulkscan.BulkRejected as refused:
+            return bulk_refusal(refused)
+        ports = len(bulk.scopes[scope])
+        return jsonify(
+            {
+                "ok": True,
+                "available": bulk.available,
+                "scope": scope,
+                "ports": ports,
+                "hosts_total": len(targets),
+                "total": len(targets) * ports,
+                "private": sum(1 for _, ip_class in targets if ip_class == "private"),
+            }
+        )
+
+    @app.get("/api/bulk-scan/<job_id>")
+    def api_bulk_status(job_id):
+        job = bulk.get(job_id)
+        if job is None:
+            return reject(404, "스캔 작업을 찾을 수 없음 (끝난 지 오래됐거나 없는 작업)")
+        after = request.args.get("after", "0")
+        if not (after.isascii() and after.isdigit() and len(after) <= 9):
+            return reject(400, "after 는 0 이상의 숫자여야 함")
+        return jsonify(job.snapshot(after=int(after)))
+
+    @app.delete("/api/bulk-scan/<job_id>")
+    def api_bulk_cancel(job_id):
+        job = bulk.cancel(job_id)
+        if job is None:
+            return reject(404, "스캔 작업을 찾을 수 없음 (끝난 지 오래됐거나 없는 작업)")
+        return jsonify(job.snapshot(after=0))
+
+    @app.errorhandler(413)
+    def too_large(_error):
+        return reject(413, "요청 본문이 너무 큼")
 
     @app.errorhandler(404)
     def not_found(_error):

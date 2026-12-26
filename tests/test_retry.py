@@ -116,7 +116,7 @@ class TestRetryModule:
         html = call("GET", "/", token=None).get_data(as_text=True)
         first, second = '<script src="/static/retry.js"></script>', '<script src="/static/app.js"></script>'
         assert html.index(first) < html.index(second)
-        assert len(re.findall(r"<script", html)) == 2 and "<script>" not in html
+        assert len(re.findall(r"<script", html)) == 3 and "<script>" not in html
         response = call("GET", "/static/retry.js", token=None)
         assert response.status_code == 200
         assert "default-src 'self'" in response.headers["Content-Security-Policy"]

@@ -485,6 +485,7 @@ function renderWelcome() {
   }
   setTextIfChanged($("board-summary"), boardSummaryText(config));
   renderKeys();
+  if (typeof renderBulk === "function") renderBulk(); // 대량 포트 스캔 칸 (bulk.js)
   const cache = config.cache || {};
   const nmap = Boolean(config.nmap && config.nmap.available);
   board.replaceChildren(

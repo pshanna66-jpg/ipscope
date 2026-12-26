@@ -1897,3 +1897,84 @@ body[data-view="home"] .entry-note {
     grid-column: 1 / -1;
   }
 }
+
+/* ── 대량 포트 스캔 (첫 화면) ── */
+.bulk-note {
+  margin: 0.75rem 0;
+}
+
+.bulk-input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 6rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 0.875rem;
+  resize: vertical;
+}
+
+.bulk-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.bulk-input:disabled {
+  opacity: 0.6;
+}
+
+.bulk-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.6rem 0;
+}
+
+.bulk-error-items {
+  margin: 0.25rem 0 0.5rem;
+  padding-left: 1.25rem;
+  color: var(--muted);
+}
+
+.bulk-result-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin: 0.75rem 0 0.4rem;
+}
+
+.bulk-table-wrap {
+  max-height: 24rem;
+}
+
+.batch-table.bulk-table {
+  min-width: 0;
+}
+
+.bulk-agree {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.75rem 0;
+}
+
+.link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.link-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

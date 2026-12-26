@@ -17,6 +17,7 @@ ratelimit.json
 ratelimit.json.tmp
 
 # 생성물
+bin/
 .venv/
 .venv*/
 __pycache__/

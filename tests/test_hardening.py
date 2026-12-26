@@ -480,7 +480,7 @@ class TestExternalEntry:
 
     def test_no_inline_script_is_used_to_pass_the_flag(self, client):
         page = client.get("/", base_url=BASE_URL).get_data(as_text=True)
-        assert "<script>" not in page and page.count("<script") == 2
+        assert "<script>" not in page and page.count("<script") == 3
 
 
 # ── 9. 접속 확인 (선택) ──────────────────────────────────────────────

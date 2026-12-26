@@ -237,7 +237,7 @@ class TestSafety:
         page = response.get_data(as_text=True)
         assert "<script>" not in page and "<style" not in page and " style=" not in page
         assert not re.search(r"\son[a-z]+=", page)
-        assert len(re.findall(r"<script", page)) == 2  # retry.js, app.js — 정적 파일만
+        assert len(re.findall(r"<script", page)) == 3  # retry.js, app.js, bulk.js — 정적 파일만
         assert response.headers["Content-Security-Policy"].startswith("default-src 'self'")
         for needle in ('id="batch-head"', 'id="batch-attention" type="checkbox"', 'for="batch-attention"', "주의 항목만 보기",
                        'id="batch-view-status"', 'role="status"', 'class="table-wrap"'):
