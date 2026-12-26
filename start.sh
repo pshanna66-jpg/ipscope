@@ -1,5 +1,5 @@
 #!/bin/bash
-# IPScope 시작 파일 (macOS). 더블클릭하면 필요한 것을 준비하고 앱을 켠 뒤 브라우저를 엽니다.
+# IPScope 시작 파일 (macOS · Linux). 터미널에서 ./start.sh 로 실행하면 필요한 것을 준비하고 앱을 켠 뒤 브라우저를 엽니다.
 cd "$(dirname "$0")" || exit 1
 
 PY=""

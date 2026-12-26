@@ -344,7 +344,7 @@ if __name__ == "__main__":
         )
     if application.extensions["ipscope_gate"] is not None:
         application.extensions["ipscope_gate"].announce()
-    # 시작 파일(start.command / start.bat)로 켰을 때만 브라우저를 연다. 접속 확인을 켰으면 터미널의 접속 주소로 들어와야 하므로 열지 않는다.
+    # 시작 파일(start.sh / start.bat)로 켰을 때만 브라우저를 연다. 접속 확인을 켰으면 터미널의 접속 주소로 들어와야 하므로 열지 않는다.
     if os.environ.get("IPSCOPE_OPEN") == "1" and application.extensions["ipscope_gate"] is None:
         threading.Timer(1.0, webbrowser.open, [f"http://{config.HOST}:{config.PORT}/"]).start()
     application.run(host=config.HOST, port=config.PORT, debug=config.DEBUG)
