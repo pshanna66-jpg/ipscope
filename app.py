@@ -174,6 +174,8 @@ def create_app(
                         {"name": name, "label": config.SCAN_SCOPE_LABELS.get(name, name), "ports": len(ports)}
                         for name, ports in bulk.scopes.items()
                     ],
+                    # 진행 중이거나 방금 끝난 작업. 화면을 새로 열어도 이어서 보여 줄 수 있게 한다.
+                    "job_id": getattr(bulk.latest(), "id", None),
                 },
                 # 판정 기준과 단계 이름. 판정 자체는 /api/verdict 가 계산한다 — 화면은 계산하지 않는다.
                 "verdict": {

@@ -11,6 +11,7 @@ import shutil
 import socket
 import subprocess
 import threading
+import time
 
 import pytest
 
@@ -145,6 +146,53 @@ class TestManager:
         finished(job)
         assert [entry["ip"] for entry in job.snapshot(after=1)["hosts"]] == ["1.1.1.1"]
         assert job.snapshot(after=99)["hosts"] == [] and job.snapshot()["next"] == 2 and job.snapshot()["open_hosts"] == 2
+
+    def test_open_ports_show_up_before_the_host_is_finished(self):
+        hold = threading.Event()
+        lines = [
+            {"type": "open", "ip": "8.8.8.8", "port": 443, "ms": 2.26},
+            {"type": "open", "ip": "8.8.8.8", "port": 22, "ms": "x"},
+            {"type": "open", "ip": "8.8.8.8", "port": 22, "ms": 5},  # 같은 포트가 두 번
+            {"type": "open", "ip": "6.6.6.6", "port": 22, "ms": 1},  # 요청하지 않은 IP
+            {"type": "open", "ip": "8.8.8.8", "port": 9999, "ms": 1},  # 요청하지 않은 포트
+            {"type": "open", "ip": "8.8.8.8", "port": True, "ms": 1}, {"type": "open", "ip": HOSTILE, "port": 22}, {"type": "open"},
+        ]
+        manager, _ = manager_with(lines, hold=hold)
+        job = manager.start(["8.8.8.8", "1.1.1.1"], "t")
+        for _ in range(200):
+            if job.snapshot()["partial"]:
+                break
+            time.sleep(0.01)
+        time.sleep(0.05)
+        snapshot = job.snapshot()
+        expected = {"ip": "8.8.8.8", "ip_class": "public", "open": [{"port": 22, "latency_ms": None}, {"port": 443, "latency_ms": 2.3}]}
+        assert snapshot["partial"] == [expected] and snapshot["hosts"] == [] and snapshot["status"] == "running"
+        assert HOSTILE not in json.dumps(snapshot)
+        # 취소하면 확인하다 만 호스트도 결과에 남는다 — 일부만 확인했다는 표시와 함께.
+        ended = manager.cancel(job.id).snapshot()
+        assert ended["status"] == "cancelled" and ended["partial"] == [] and ended["hosts"] == [dict(expected, partial=True)]
+
+    def test_the_host_line_replaces_what_was_found_so_far(self):
+        lines = [{"type": "open", "ip": "8.8.8.8", "port": 22, "ms": 1}, host("8.8.8.8", 22, 80), {"type": "open", "ip": "8.8.8.8", "port": 443, "ms": 1}, host("1.1.1.1"), DONE]
+        manager, _ = manager_with(lines)
+        snapshot = finished(manager.start(["8.8.8.8", "1.1.1.1"], "t"))
+        assert snapshot["partial"] == [] and [entry["port"] for entry in snapshot["hosts"][0]["open"]] == [22, 80]
+        assert "partial" not in snapshot["hosts"][0] and len(snapshot["hosts"]) == 1
+
+    def test_results_so_far_survive_an_engine_that_dies(self):
+        manager, _ = manager_with([{"type": "open", "ip": "1.1.1.1", "port": 80, "ms": 1}], code=2, stderr=b"ipscope-scan: x")
+        snapshot = finished(manager.start(["8.8.8.8", "1.1.1.1"], "t"))
+        assert snapshot["status"] == "error" and snapshot["hosts"] == [{"ip": "1.1.1.1", "ip_class": "public", "open": [{"port": 80, "latency_ms": 1.0}], "partial": True}]
+
+    def test_latest_job_is_offered_so_a_reopened_screen_can_pick_it_up(self):
+        manager, _ = manager_with([host("8.8.8.8", 22), host("1.1.1.1"), DONE], ttl=50, clock=lambda: clock[0])
+        clock = [0.0]
+        assert manager.latest() is None
+        job = manager.start(["8.8.8.8", "1.1.1.1"], "t")
+        finished(job)
+        assert manager.latest() is job
+        clock[0] = 60.0
+        assert manager.latest() is None
 
     def test_engine_output_is_not_trusted(self):
         lines = [
@@ -327,7 +375,7 @@ class TestEndpoints:
 
     def test_config_says_whether_it_can_be_used_without_the_path(self, call, bulk_manager):
         shown = call("GET", "/api/config").get_json()["bulk_scan"]
-        assert shown == {"available": True, "max_ips": 4, "scopes": [{"name": "t", "label": "t", "ports": 3}]}
+        assert shown == {"available": True, "max_ips": 4, "scopes": [{"name": "t", "label": "t", "ports": 3}], "job_id": None}
         assert "ipscope-scan" not in call("GET", "/api/config").get_data(as_text=True)
 
     def test_oversized_bodies_are_refused(self, call, bulk_manager):
@@ -457,9 +505,16 @@ class TestScreen:
 
     def test_progress_then_done(self, played):
         running, midway, done = played["running"], played["midway"], played["done"]
-        assert running["text"] == "스캔 중 — 0% (IP 0/3개 완료)" and running["inputDisabled"] and not running["cancelHidden"]
-        assert midway["text"] == "스캔 중 — 66% (IP 2/3개 완료)" and midway["exportDisabled"] == [True, True]
+        # 진행률은 확인한 포트 수로 센다: 큰 숫자(퍼센트)와 "포트 몇 개 중 몇 개".
+        assert running["text"] == "스캔 중 — 포트 0/90개 확인 · IP 0/3개 완료" and running["percent"] == "0%"
+        assert running["summary"] == "스캔 중… 0%" and running["inputDisabled"] and not running["cancelHidden"]
+        assert midway["text"].startswith("스캔 중 — 포트 60/90개 확인 · IP 2/3개 완료") and midway["percent"] == "66%"
+        assert midway["summary"] == "스캔 중… 66%" and midway["exportDisabled"] == [True, True]
+        assert done["percent"] == "100%"
         assert played["pollUsesAfter"] == "GET /api/bulk-scan/job1?after=2"
+        # 확인 중인 호스트에서 찾은 포트도 바로 보인다. 확인이 끝나면 "확인 중" 표시가 없어진다.
+        assert midway["rows"] == [["8.8.8.8", "공인", "53, 443"], [HOSTILE, "", "80"], ["10.0.0.5", "내부망", "22 · 확인 중"]]
+        assert midway["resultText"] == "열린 포트가 있는 IP 3개"
         assert done["text"] == "스캔 완료 — IP 3/3개" and done["resultText"] == "열린 포트가 있는 IP 3개"
         assert done["cancelHidden"] and done["exportDisabled"] == [False, False] and not done["inputDisabled"]
         assert done["rows"][0] == ["8.8.8.8", "공인", "53, 443"] and done["rows"][2] == ["10.0.0.5", "내부망", "22"]
@@ -474,12 +529,26 @@ class TestScreen:
     def test_exports(self, played):
         exported = played["json"]
         assert exported["kind"] == "bulk_port_scan" and exported["origin"] == "active" and exported["open_hosts"] == 3
-        assert exported["hosts"][0] == {"ip": "8.8.8.8", "ip_class": "public", "open_ports": [53, 443]}
-        assert played["csv"][0] == "ip,ip_class,open_port_count,open_ports" and played["csv"][1] == "8.8.8.8,public,2,53 443"
+        assert exported["hosts"][0] == {"ip": "8.8.8.8", "ip_class": "public", "open_ports": [53, 443], "complete": True}
+        assert played["csv"][0] == "ip,ip_class,open_port_count,open_ports,complete" and played["csv"][1] == "8.8.8.8,public,2,53 443,yes"
         assert played["csvFormulaGuard"].startswith("'=cmd()")
 
     def test_clicking_a_result_only_does_a_passive_lookup(self, played):
         assert played["rowClick"] == {"input": "8.8.8.8", "lookups": 1, "scans": 0}
+
+    def test_remaining_time_is_estimated_from_ports_done(self):
+        script = (ROOT / "static" / "bulk.js").read_text(encoding="utf-8")
+        start = script.index("function bulkRemainingText(")
+        body = script[start : script.index("\n}\n", start)]
+        assert "(total - done)) / done" in body and "남은 시간 약" in body
+        assert 'id="bulk-percent"' in (ROOT / "templates" / "index.html").read_text(encoding="utf-8")
+
+    def test_a_reopened_screen_picks_up_the_job_the_server_still_has(self, played):
+        resumed = played["resumed"]
+        assert resumed["text"] == "취소됨 — IP 1/4개까지 확인" and resumed["exportDisabled"] == [False, False]
+        assert resumed["rows"] == [["4.4.4.4", "공인", "80"], ["5.5.5.5", "공인", "22 · 일부 포트만 확인"]]
+        assert played["resumedExport"] == [True, False] and played["resumedCsv"] == "5.5.5.5,public,1,22,no"
+        assert played["resumeOnlyOnce"] is True
 
     def test_cancel(self, played):
         assert played["cancelRequest"] is True and played["cancelled"]["text"].startswith("취소됨")
@@ -487,7 +556,7 @@ class TestScreen:
 
     def test_a_running_job_is_shown_instead_of_starting_another(self, played):
         adopted = played["adopted"]
-        assert adopted["error"].startswith("이미 진행 중인 대량 스캔이 있어") and adopted["text"] == "스캔 중 — 25% (IP 1/4개 완료)"
+        assert adopted["error"].startswith("이미 진행 중인 대량 스캔이 있어") and adopted["text"].startswith("스캔 중 — 포트 30/120개 확인 · IP 1/4개 완료") and adopted["percent"] == "25%"
         assert adopted["rows"] == [["4.4.4.4", "공인", "80"]]
 
     def test_page_loads_the_script_without_inline_code(self):

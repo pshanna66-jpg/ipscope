@@ -2011,3 +2011,12 @@ body[data-view="home"] .entry-note {
   background: var(--passive-bg);
   color: var(--passive-fg);
 }
+
+/* 대량 스캔 진행률: 몇 퍼센트 끝났는지 큰 숫자로 */
+.bulk-percent {
+  min-width: 3.5rem;
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1;
+  text-align: right;
+}

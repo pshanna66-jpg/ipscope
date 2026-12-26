@@ -1,7 +1,7 @@
 // ipscope-scan: 여러 IP의 TCP 포트가 열려 있는지 빠르게 확인하는 작은 도구.
 //
 // IPScope 서버(scanner/bulkscan.py)가 실행한다. 대상 IP는 표준 입력으로 한 줄에 하나씩 받고,
-// 결과는 표준 출력에 한 줄에 JSON 하나씩 쓴다. TCP 접속(connect)만 시도하고 데이터는 보내지 않는다.
+// 결과는 표준 출력에 한 줄에 JSON 하나씩 쓴다(열린 포트는 찾는 즉시 open 줄로). TCP 접속(connect)만 시도하고 데이터는 보내지 않는다.
 // 표준 라이브러리만 쓴다.
 //
 // 인가된 대상에만 쓴다. 루프백·링크로컬·멀티캐스트 등 예약 대역은 거부한다.
@@ -44,6 +44,14 @@ type hostLine struct {
 	Open    []openPort `json:"open"`
 	Closed  int        `json:"closed"`
 	NoReply int        `json:"no_reply"`
+}
+
+// 열린 포트를 찾자마자 내보내는 줄. 그 호스트의 나머지 포트가 끝나면 hostLine 이 뒤따른다.
+type openLine struct {
+	Type string  `json:"type"`
+	IP   string  `json:"ip"`
+	Port int     `json:"port"`
+	Ms   float64 `json:"ms"`
 }
 
 type progressLine struct {
@@ -253,6 +261,8 @@ func main() {
 				switch {
 				case open:
 					target.open = append(target.open, openPort{Port: job.port, Ms: ms})
+					// 잠근 채로 내보내 이 줄이 항상 그 호스트의 host 줄보다 먼저 나가게 한다.
+					emit(openLine{Type: "open", IP: target.addr.String(), Port: job.port, Ms: ms})
 				case closed:
 					target.closed++
 				default:

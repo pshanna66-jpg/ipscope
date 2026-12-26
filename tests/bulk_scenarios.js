@@ -23,7 +23,7 @@ function snapshot(after) {
   return {
     ok: job.status !== "error", job_id: "job1", origin: "active", engine: "go", scope: "common", ports: 30, status: job.status,
     progress: { done: job.hostsDone * 30, total: job.total * 30 }, hosts_done: job.hostsDone, hosts_total: job.total, private: job.private,
-    open_hosts: job.hosts.length, hosts: job.hosts.slice(after), next: job.hosts.length, cancel_requested: job.cancelRequested,
+    open_hosts: job.hosts.length, hosts: job.hosts.slice(after), partial: job.partial || [], next: job.hosts.length, cancel_requested: job.cancelRequested,
     started_at: "2026-12-26T00:00:00Z", finished_at: job.status === "running" ? null : "2026-12-26T00:01:00Z", error: job.error || null,
   };
 }
@@ -99,7 +99,7 @@ const panel = () => ({
   inputDisabled: byId("bulk-input").disabled, startDisabled: byId("bulk-start").disabled,
   error: byId("bulk-error").hidden ? null : byId("bulk-error").textContent,
   errorItems: byId("bulk-error-items").hidden ? [] : byId("bulk-error-items").children.map((li) => li.textContent),
-  modalOpen: !byId("bulk-modal").hidden, statusHidden: byId("bulk-status").hidden, text: byId("bulk-text").textContent,
+  modalOpen: !byId("bulk-modal").hidden, statusHidden: byId("bulk-status").hidden, text: byId("bulk-text").textContent, percent: byId("bulk-percent").textContent,
   cancelHidden: byId("bulk-cancel").hidden, resultHidden: byId("bulk-result").hidden, resultText: byId("bulk-result-text").textContent,
   exportDisabled: [byId("bulk-json").disabled, byId("bulk-csv").disabled],
   rows: byId("bulk-rows").children.map((tr) => tr.children.map((td) => td.textContent)),
@@ -175,12 +175,14 @@ const agree = (checked) => {
     { ip: HOSTILE, ip_class: HOSTILE, open: [{ port: 80, latency_ms: 1 }, { port: "81" }, { port: 70000 }] },
     { ip: "9.9.9.9", open: "nope" }, { ip: 5, open: [] }, null,
   ];
+  server.job.partial = [{ ip: "10.0.0.5", ip_class: "private", open: [{ port: 22, latency_ms: 0.5 }] }, { ip: "7.7.7.7", open: [] }, null];
   await wait(30);
   await settle();
   out.midway = panel();
   out.pollUsesAfter = server.requests.filter((line) => line.startsWith("GET /api/bulk-scan/job1")).slice(-1)[0];
   server.job.hostsDone = 3;
   server.job.hosts.push({ ip: "10.0.0.5", ip_class: "private", open: [{ port: 22, latency_ms: 0.5 }] });
+  server.job.partial = [];
   server.job.status = "done";
   await wait(30);
   await settle();
@@ -229,6 +231,24 @@ const agree = (checked) => {
   await wait(30);
   await settle();
   out.failed = panel();
+
+  // ── 화면을 새로 열었을 때: 서버에 남아 있는 작업을 이어 받는다 (한 번만) ──
+  server.busyWith = null;
+  server.job = {
+    status: "cancelled", total: 4, private: 0, hostsDone: 1, cancelRequested: true,
+    hosts: [{ ip: "4.4.4.4", ip_class: "public", open: [{ port: 80, latency_ms: 1 }] }, { ip: "5.5.5.5", ip_class: "public", open: [{ port: 22, latency_ms: 1 }], partial: true }],
+  };
+  evaluate(`bulk.seq += 1; bulk.jobId = null; bulk.snapshot = null; bulk.hosts = []; bulk.partial = []; bulk.resumed = false; state.config.bulk_scan.job_id = "job1"; renderBulk();`);
+  await settle();
+  await wait(20);
+  await settle();
+  out.resumed = panel();
+  out.resumedExport = evaluate("bulkExport().hosts.map((host) => host.complete)");
+  out.resumedCsv = evaluate("bulkCsv()").split("\r\n")[2];
+  const pollsBefore = server.requests.length;
+  evaluate(`bulk.jobId = null; renderBulk();`);
+  await settle();
+  out.resumeOnlyOnce = server.requests.length === pollsBefore;
 
   out.hostileAsText = JSON.stringify(out).includes("<img") && true; // 글자로는 남아 있고 (요소로 만들어지면 fake_dom 이 예외를 낸다)
   process.stdout.write(JSON.stringify(out));

@@ -14,8 +14,11 @@ const bulk = {
   seq: 0, // 새 작업을 시작하거나 화면을 지우면 올린다 — 예전 작업의 늦은 답을 버린다
   request: null, // 확인 창에 떠 있는 요청 { ips, scope, summary }
   snapshot: null, // 마지막으로 받은 진행 상태 (hosts 제외)
-  hosts: [], // 지금까지 받은, 열린 포트가 있는 호스트
+  hosts: [], // 지금까지 받은, 열린 포트가 있는 호스트 (확인이 끝났거나, 중간에 멈춰 일부만 확인한 것)
+  partial: [], // 아직 확인 중인 호스트에서 지금까지 찾은 것 — 서버가 매번 통째로 준다
+  resumed: false, // 화면을 열 때 서버에 남아 있던 작업을 한 번 이어 받았는가
   starting: false,
+  startedAt: 0, // 이 화면에서 시작한 시각 (서버가 시작 시각을 주기 전의 남은 시간 어림용)
 };
 
 function bulkConfig() {
@@ -28,6 +31,27 @@ function bulkScope(name) {
 
 function bulkRunning() {
   return bulk.starting || Boolean(bulk.snapshot && bulk.snapshot.status === "running");
+}
+
+// 진행률: 확인을 끝낸 포트 수 ÷ 전체 포트 수 (0–100). 끝나기 전에는 100 으로 올림하지 않는다.
+function bulkPercent() {
+  const progress = (bulk.snapshot && bulk.snapshot.progress) || {};
+  const total = Number(progress.total) || 0;
+  const done = Math.min(Number(progress.done) || 0, total);
+  return total ? Math.floor((done / total) * 100) : 0;
+}
+
+// 남은 시간 어림: 지금까지의 속도로 남은 접속 시도를 나눈다. 아직 가늠할 수 없으면 빈 글자.
+function bulkRemainingText() {
+  const snap = bulk.snapshot;
+  const progress = (snap && snap.progress) || {};
+  const total = Number(progress.total) || 0;
+  const done = Number(progress.done) || 0;
+  const started = snap && snap.started_at ? Date.parse(snap.started_at) : bulk.startedAt;
+  const elapsed = (Date.now() - started) / 1000;
+  if (!Number.isFinite(elapsed) || elapsed < 2 || done <= 0 || done >= total) return "";
+  const seconds = Math.max(1, Math.round((elapsed * (total - done)) / done));
+  return seconds >= 90 ? `남은 시간 약 ${Math.round(seconds / 60)}분` : `남은 시간 약 ${seconds}초`;
 }
 
 function bulkShowError(message, items) {
@@ -50,13 +74,25 @@ function renderBulk() {
     select.setAttribute("data-scopes", wanted);
   }
   $("bulk-unavailable").hidden = config.available;
-  const summary = !config.available ? "사용 불가 — 스캔 엔진 없음" : bulkRunning() ? "스캔 중…" : `한 번에 최대 ${config.max_ips.toLocaleString("ko-KR")}개`;
+  const summary = !config.available ? "사용 불가 — 스캔 엔진 없음" : bulkRunning() ? `스캔 중… ${bulkPercent()}%` : `한 번에 최대 ${config.max_ips.toLocaleString("ko-KR")}개`;
   if ($("bulk-summary").textContent !== summary) $("bulk-summary").textContent = summary;
   const locked = !config.available || bulkRunning();
   $("bulk-input").disabled = locked;
   select.disabled = locked;
   $("bulk-start").disabled = locked;
   bulkCount();
+  // 화면을 새로 열었는데 서버에 진행 중이거나 방금 끝난 작업이 있으면 이어서 보여 준다.
+  if (!bulk.resumed && typeof config.job_id === "string" && config.job_id && !bulk.jobId && !bulk.starting) bulkResume(config.job_id);
+}
+
+function bulkResume(jobId) {
+  bulk.resumed = true;
+  bulk.seq += 1;
+  bulk.jobId = jobId;
+  bulk.hosts = [];
+  bulk.partial = [];
+  bulk.snapshot = null;
+  bulkPoll(bulk.seq);
 }
 
 function bulkCount() {
@@ -110,9 +146,12 @@ async function bulkStart() {
   bulk.seq += 1;
   const seq = bulk.seq;
   bulk.starting = true;
+  bulk.resumed = true;
+  bulk.startedAt = Date.now();
   bulk.jobId = null;
   bulk.snapshot = null;
   bulk.hosts = [];
+  bulk.partial = [];
   $("bulk-rows").replaceChildren(); // 지난 스캔의 표를 지운다
   renderBulk();
   renderBulkProgress();
@@ -145,6 +184,10 @@ async function bulkPoll(seq) {
       bulkTake(body);
       if (body.status !== "running") return;
     } else if (status === 404) {
+      if (!bulk.snapshot) {
+        bulk.jobId = null; // 이어 받으려던 작업이 그새 지워졌다 — 조용히 처음 상태로
+        return;
+      }
       bulk.snapshot = Object.assign({}, bulk.snapshot, { status: "error", error: body.error || "스캔 작업을 찾을 수 없음" });
       renderBulk();
       renderBulkProgress();
@@ -159,6 +202,7 @@ function bulkTake(body) {
   const fresh = Array.isArray(body.hosts) ? body.hosts.map(bulkHost).filter(Boolean) : [];
   const before = bulk.hosts.length;
   for (const host of fresh) bulk.hosts.push(host);
+  bulk.partial = Array.isArray(body.partial) ? body.partial.map(bulkHost).filter(Boolean) : [];
   bulk.snapshot = body;
   renderBulk();
   renderBulkProgress();
@@ -170,7 +214,7 @@ function bulkHost(raw) {
   if (!raw || typeof raw !== "object" || typeof raw.ip !== "string" || !Array.isArray(raw.open)) return null;
   const ports = raw.open.map((entry) => (entry && Number.isInteger(entry.port) ? entry.port : null)).filter((port) => port !== null && port >= 1 && port <= 65535);
   if (ports.length === 0) return null;
-  return { ip: raw.ip, ip_class: typeof raw.ip_class === "string" ? raw.ip_class : "", ports };
+  return { ip: raw.ip, ip_class: typeof raw.ip_class === "string" ? raw.ip_class : "", ports, partial: raw.partial === true };
 }
 
 function renderBulkProgress() {
@@ -189,11 +233,17 @@ function renderBulkProgress() {
   $("bulk-progress").value = done;
   const status = bulk.starting ? "starting" : snap.status;
   box.setAttribute("data-state", status);
-  const hosts = snap ? `IP ${(Number(snap.hosts_done) || 0).toLocaleString("ko-KR")}/${(Number(snap.hosts_total) || 0).toLocaleString("ko-KR")}개` : "";
-  const percent = total ? Math.floor((done / total) * 100) : 0;
+  const count = (value) => (Number(value) || 0).toLocaleString("ko-KR");
+  const hosts = snap ? `IP ${count(snap.hosts_done)}/${count(snap.hosts_total)}개` : "";
+  const percent = bulkPercent();
+  // 진행률은 큰 숫자로 따로 보여 준다. 끝난 뒤에는 실제로 확인한 만큼만 적는다.
+  const percentText = status === "starting" ? "0%" : status === "done" ? "100%" : `${percent}%`;
+  if ($("bulk-percent").textContent !== percentText) $("bulk-percent").textContent = percentText;
+  // 퍼센트는 확인한 포트 수로 센다 (IP 수 × IP마다 보는 포트 수가 전체).
+  const detail = [`포트 ${count(done)}/${count(total)}개 확인`, `${hosts} 완료`, bulkRemainingText()].filter(Boolean).join(" · ");
   const text = {
     starting: "시작하는 중…",
-    running: snap && snap.cancel_requested ? "취소하는 중…" : `스캔 중 — ${percent}% (${hosts} 완료)`,
+    running: snap && snap.cancel_requested ? "취소하는 중…" : `스캔 중 — ${detail}`,
     done: `스캔 완료 — ${hosts}`,
     cancelled: `취소됨 — ${hosts}까지 확인`,
     error: `스캔 실패 — ${(snap && snap.error) || "알 수 없는 오류"}`,
@@ -202,25 +252,31 @@ function renderBulkProgress() {
   $("bulk-cancel").hidden = status !== "running";
   $("bulk-cancel").disabled = Boolean(snap && snap.cancel_requested);
   const finished = status === "done" || status === "cancelled" || status === "error";
-  $("bulk-result").hidden = bulk.hosts.length === 0 && !finished;
-  const found = bulk.hosts.length;
+  const found = bulk.hosts.length + bulk.partial.length;
+  $("bulk-result").hidden = found === 0 && !finished;
   const resultText = found ? `열린 포트가 있는 IP ${found.toLocaleString("ko-KR")}개` : finished ? "열린 포트가 있는 IP가 없습니다." : "";
   if ($("bulk-result-text").textContent !== resultText) $("bulk-result-text").textContent = resultText;
   $("bulk-json").disabled = !finished;
   $("bulk-csv").disabled = !finished;
 }
 
+function bulkRow(host, note) {
+  const button = h("button", { type: "button", class: "link-button mono", "data-ip": host.ip, title: "이 IP를 패시브로 조회" }, host.ip);
+  const ports = h("td", { class: "mono" }, host.ports.join(", "));
+  if (note) ports.append(h("span", { class: "muted small bulk-row-note" }, ` · ${note}`));
+  return h("tr", null, h("td", { class: "col-ip" }, button), h("td", { class: "nowrap" }, BULK_CLASS_TEXT[host.ip_class] || ""), ports);
+}
+
+// 확인이 끝난 호스트는 아래에 한 줄씩 보태고, 확인 중인 호스트는 그 밑에 매번 새로 그린다.
 function renderBulkRows(from) {
   const body = $("bulk-rows");
-  if (from === 0) body.replaceChildren();
-  for (let index = from; index < Math.min(bulk.hosts.length, BULK_ROWS_SHOWN); index += 1) {
-    const host = bulk.hosts[index];
-    const button = h("button", { type: "button", class: "link-button mono", "data-ip": host.ip, title: "이 IP를 패시브로 조회" }, host.ip);
-    body.append(
-      h("tr", null, h("td", { class: "col-ip" }, button), h("td", { class: "nowrap" }, BULK_CLASS_TEXT[host.ip_class] || ""), h("td", { class: "mono" }, host.ports.join(", ")))
-    );
-  }
-  const hidden = bulk.hosts.length - BULK_ROWS_SHOWN;
+  const done = Math.min(bulk.hosts.length, BULK_ROWS_SHOWN);
+  const kept = from === 0 ? [] : Array.from(body.children).slice(0, Math.min(from, BULK_ROWS_SHOWN));
+  const rows = kept.slice();
+  for (let index = kept.length; index < done; index += 1) rows.push(bulkRow(bulk.hosts[index], bulk.hosts[index].partial ? "일부 포트만 확인" : ""));
+  for (const host of bulk.partial.slice(0, BULK_ROWS_SHOWN - done)) rows.push(bulkRow(host, "확인 중"));
+  body.replaceChildren(...rows);
+  const hidden = bulk.hosts.length + bulk.partial.length - BULK_ROWS_SHOWN;
   $("bulk-more").hidden = hidden <= 0;
   if (hidden > 0) $("bulk-more").textContent = `표에는 처음 ${BULK_ROWS_SHOWN}개만 보입니다. 나머지 ${hidden.toLocaleString("ko-KR")}개는 JSON·CSV 내보내기에 들어 있습니다.`;
 }
@@ -248,14 +304,14 @@ function bulkExport() {
     hosts_total: Number(snap.hosts_total) || 0,
     hosts_done: Number(snap.hosts_done) || 0,
     open_hosts: bulk.hosts.length,
-    note: "열린 포트가 있는 IP만 들어 있습니다. TCP 접속 성공 여부만 확인한 결과입니다.",
-    hosts: bulk.hosts.map((host) => ({ ip: host.ip, ip_class: host.ip_class, open_ports: host.ports })),
+    note: "열린 포트가 있는 IP만 들어 있습니다. TCP 접속 성공 여부만 확인한 결과입니다. complete 가 false 인 IP는 스캔이 중간에 멈춰 일부 포트만 확인했습니다.",
+    hosts: bulk.hosts.map((host) => ({ ip: host.ip, ip_class: host.ip_class, open_ports: host.ports, complete: !host.partial })),
   };
 }
 
 function bulkCsv() {
-  const lines = [["ip", "ip_class", "open_port_count", "open_ports"].join(",")];
-  for (const host of bulk.hosts) lines.push([host.ip, host.ip_class, host.ports.length, host.ports.join(" ")].map(csvCell).join(","));
+  const lines = [["ip", "ip_class", "open_port_count", "open_ports", "complete"].join(",")];
+  for (const host of bulk.hosts) lines.push([host.ip, host.ip_class, host.ports.length, host.ports.join(" "), host.partial ? "no" : "yes"].map(csvCell).join(","));
   return `﻿${lines.join("\r\n")}\r\n`;
 }
 

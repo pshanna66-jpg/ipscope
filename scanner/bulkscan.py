@@ -97,6 +97,8 @@ class BulkJob:
         self.probes_done = 0
         self.hosts_done = 0
         self.hosts: List[dict] = []  # 열린 포트가 있는 호스트만, 끝난 순서대로
+        # 아직 확인 중인 호스트에서 지금까지 찾은 열린 포트 {ip: {port: latency_ms}}. 끝나면 hosts 로 옮긴다.
+        self.partial: Dict[str, Dict[int, Optional[float]]] = {}
         self.error: Optional[str] = None
         self.started_at = _now_iso()
         self.finished_at: Optional[str] = None
@@ -106,6 +108,7 @@ class BulkJob:
         self.thread: Optional[threading.Thread] = None
         self.process = None
         self._pending = set(self.ips)
+        self._port_set = set(self.ports)
 
     def snapshot(self, after: int = 0) -> dict:
         """폴링 응답용 사본. hosts 는 after 번째부터 — 화면은 받은 만큼 next 를 올려 가며 이어 받는다."""
@@ -125,6 +128,8 @@ class BulkJob:
                 "private": sum(1 for value in self.classes.values() if value == "private"),
                 "open_hosts": len(self.hosts),
                 "hosts": [dict(host, open=list(host["open"])) for host in self.hosts[after:]],
+                # 확인 중인 호스트의 중간 결과. 매번 통째로 준다(동시에 확인 중인 호스트만이라 작다).
+                "partial": [self._partial_entry(ip) for ip in self.partial],
                 "next": len(self.hosts),
                 "cancel_requested": self.cancel_event.is_set(),
                 "started_at": self.started_at,
@@ -132,11 +137,35 @@ class BulkJob:
                 "error": self.error,
             }
 
+    def _partial_entry(self, ip: str) -> dict:
+        found = [{"port": port, "latency_ms": latency} for port, latency in sorted(self.partial[ip].items())]
+        return {"ip": ip, "ip_class": self.classes[ip], "open": found}
+
+    def keep_partial(self) -> None:
+        """중간에 멈췄을 때: 확인하다 만 호스트에서 찾은 포트도 결과에 남긴다(partial 표시를 붙여서)."""
+        with self.lock:
+            for ip in list(self.partial):
+                self.hosts.append(dict(self._partial_entry(ip), partial=True))
+            self.partial.clear()
+
+    @staticmethod
+    def _latency(value: object) -> Optional[float]:
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 1e7
+        return round(float(value), 1) if ok else None
+
     # 엔진이 내놓은 한 줄. 모양이 다르거나 요청하지 않은 IP·포트면 버린다.
     def take(self, line: dict) -> Optional[str]:
-        """돌려주는 값: 줄의 종류("host" | "progress" | "done") 또는 버렸으면 None."""
+        """돌려주는 값: 줄의 종류("open" | "host" | "progress" | "done") 또는 버렸으면 None."""
         kind = line.get("type") if isinstance(line, dict) else None
         with self.lock:
+            if kind == "open":
+                ip, port = line.get("ip"), line.get("port")
+                if not isinstance(ip, str) or ip not in self._pending:
+                    return None
+                if isinstance(port, bool) or not isinstance(port, int) or port not in self._port_set:
+                    return None
+                self.partial.setdefault(ip, {}).setdefault(port, self._latency(line.get("ms")))
+                return kind
             if kind == "progress":
                 done = line.get("probes_done")
                 if isinstance(done, int) and not isinstance(done, bool):
@@ -147,6 +176,7 @@ class BulkJob:
                 if not isinstance(ip, str) or ip not in self._pending:
                     return None
                 self._pending.discard(ip)
+                self.partial.pop(ip, None)  # 이 줄이 그 호스트의 최종 결과다
                 self.hosts_done += 1
                 allowed, found = set(self.ports), []
                 for entry in line.get("open") if isinstance(line.get("open"), list) else []:
@@ -155,8 +185,7 @@ class BulkJob:
                     if isinstance(port, bool) or not isinstance(port, int) or port not in allowed:
                         continue
                     allowed.discard(port)
-                    ok = isinstance(latency, (int, float)) and not isinstance(latency, bool) and 0 <= latency < 1e7
-                    found.append({"port": port, "latency_ms": round(float(latency), 1) if ok else None})
+                    found.append({"port": port, "latency_ms": self._latency(latency)})
                 if found:
                     found.sort(key=lambda entry: entry["port"])
                     self.hosts.append({"ip": ip, "ip_class": self.classes[ip], "open": found})
@@ -248,6 +277,13 @@ class BulkManager:
             self._purge()
             return self._jobs.get(job_id)
 
+    def latest(self) -> Optional[BulkJob]:
+        """가장 최근 작업(진행 중이거나, 끝났지만 아직 지워지지 않은 것). 화면을 새로 열었을 때 이어 보여 주는 데 쓴다."""
+        with self._lock:
+            self._purge()
+            jobs = list(self._jobs.values())
+        return jobs[-1] if jobs else None
+
     def cancel(self, job_id: str) -> Optional[BulkJob]:
         job = self.get(job_id)
         if job is None:
@@ -331,6 +367,7 @@ class BulkManager:
                     job.probes_done = len(job.ips) * len(job.ports)
                 job.finished_at = _now_iso()
                 job.finished_clock = self._clock()
+            job.keep_partial()  # 취소·실패로 멈췄어도 그때까지 찾은 것은 남긴다 (정상 종료면 남은 것이 없다)
             if self._on_finish is not None:
                 try:
                     self._on_finish(job.snapshot(after=len(job.hosts)))
