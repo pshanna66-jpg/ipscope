@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import ipaddress
 import json
 import os
 import secrets
@@ -70,6 +71,11 @@ def check_targets(raw_ips: object, max_ips: int, allow_reserved: bool = False) -
         except (ValueError, TypeError):
             invalid.append(str(raw)[:60])
             continue
+        # ::ffff:1.2.3.4 (IPv6 로 적은 IPv4)는 엔진이 1.2.3.4 로 바꿔 스캔하고 결과도 그 이름으로 준다.
+        # 여기서 먼저 같은 모양으로 바꿔야 결과를 놓치지 않고, 대역 판단과 중복 합치기도 실제 대상 기준이 된다.
+        mapped = getattr(ipaddress.ip_address(ip), "ipv4_mapped", None)
+        if mapped is not None:
+            ip = str(mapped)
         if ip in seen:
             continue
         seen.add(ip)

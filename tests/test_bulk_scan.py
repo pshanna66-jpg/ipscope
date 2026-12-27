@@ -97,6 +97,20 @@ class TestTargets:
         targets = bulkscan.check_targets([" 8.8.8.8 ", "10.0.0.5", "8.8.8.8", "2001:4860:4860::8888"], 10)
         assert targets == [("8.8.8.8", "public"), ("10.0.0.5", "private"), ("2001:4860:4860::8888", "public")]
 
+    def test_ipv4_written_as_ipv6_is_scanned_under_its_ipv4_name(self):
+        # 엔진은 ::ffff:a.b.c.d 를 a.b.c.d 로 바꿔 답한다. 같은 이름으로 맞춰 두지 않으면 결과가 버려진다.
+        targets = bulkscan.check_targets(["::ffff:8.8.8.8", "8.8.8.8", "::FFFF:0A00:0005", "::ffff:1.1.1.1"], 10)
+        assert targets == [("8.8.8.8", "public"), ("10.0.0.5", "private"), ("1.1.1.1", "public")]
+        with pytest.raises(bulkscan.BulkRejected) as refused:
+            bulkscan.check_targets(["::ffff:127.0.0.1"], 10)
+        assert refused.value.reason == "reserved" and refused.value.items == ["127.0.0.1"]
+
+    def test_results_for_ipv4_written_as_ipv6_are_kept(self):
+        manager, seen = manager_with([host("8.8.8.8", 22), DONE])
+        snapshot = finished(manager.start(["::ffff:8.8.8.8"], "t"))
+        assert seen["process"].stdin.getvalue() == b"8.8.8.8\n"
+        assert snapshot["status"] == "done" and snapshot["hosts_done"] == 1 and snapshot["hosts"][0]["ip"] == "8.8.8.8"
+
     @pytest.mark.parametrize("bad", ["example.com", "8.8.8.8/24", "8.8.8.8:80", "http://8.8.8.8", "", None, 5, ["8.8.8.8"], HOSTILE])
     def test_one_bad_entry_rejects_the_whole_list(self, bad):
         with pytest.raises(bulkscan.BulkRejected) as refused:
