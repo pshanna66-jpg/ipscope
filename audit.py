@@ -94,11 +94,13 @@ def key_change(name: str, action: str) -> None:
 def scan_start(job: dict) -> None:
     """능동 스캔 시작. job 은 ScanJob.snapshot() 결과."""
     _logger.info(
-        "scan_start ip=%s class=%s scope=%s ports=%d job=%s origin=active active_scan=yes",
+        "scan_start ip=%s class=%s scope=%s ports=%d%s job=%s origin=active active_scan=yes",
         job.get("ip"),
         job.get("ip_class"),
         job.get("scope"),
         job.get("progress", {}).get("total", 0),
+        # 직접 입력한 포트. 숫자·쉼표·붙임표만 있는 정리된 값이다.
+        f" port_spec={job['port_spec']}" if job.get("port_spec") else "",
         job.get("job_id"),
     )
 

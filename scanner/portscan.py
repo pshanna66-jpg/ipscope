@@ -12,6 +12,8 @@ from __future__ import annotations
 import concurrent.futures
 import copy
 import datetime as dt
+import math
+import re
 import secrets
 import socket
 import threading
@@ -44,6 +46,47 @@ class UnknownScope(ValueError):
     """등록되지 않은 스캔 범위."""
 
 
+class BadPorts(ValueError):
+    """직접 입력한 포트 목록이 올바르지 않다. 메시지는 화면에 그대로 보여 줄 수 있다."""
+
+
+def parse_ports(text: object) -> List[int]:
+    """"3306, 8000-8100" 같은 입력을 정렬된 포트 목록으로 바꾼다. 겹치는 포트는 한 번만 센다."""
+    if not isinstance(text, str) or not text.strip():
+        raise BadPorts("스캔할 포트를 입력하세요 (예: 3306, 8000-8100)")
+    if len(text) > config.SCAN_PORTS_TEXT_MAX:
+        raise BadPorts(f"포트 입력이 너무 김 (최대 {config.SCAN_PORTS_TEXT_MAX}자)")
+    ports = set()
+    # "8000 - 8100" 처럼 붙임표 둘레에 공백을 둔 것도 범위로 읽는다.
+    for item in re.split(r"[\s,]+", re.sub(r"\s*-\s*", "-", text.strip())):
+        if not item:
+            continue
+        match = re.fullmatch(r"([0-9]{1,5})(?:-([0-9]{1,5}))?", item)
+        if match is None:
+            raise BadPorts("포트는 숫자나 범위로 적어야 함 (예: 3306, 8000-8100)")
+        first = int(match.group(1))
+        last = int(match.group(2) or first)
+        if not (1 <= first <= 65535 and 1 <= last <= 65535):
+            raise BadPorts("포트는 1–65535 사이여야 함")
+        if first > last:
+            raise BadPorts(f"범위의 앞 숫자가 뒤보다 큼 ({first}-{last})")
+        ports.update(range(first, last + 1))
+    if not ports:
+        raise BadPorts("스캔할 포트를 입력하세요 (예: 3306, 8000-8100)")
+    return sorted(ports)
+
+
+def format_ports(ports: Sequence[int]) -> str:
+    """정렬된 포트 목록을 "3306,8000-8100" 처럼 짧게 적는다."""
+    runs: List[List[int]] = []
+    for port in ports:
+        if runs and port == runs[-1][1] + 1:
+            runs[-1][1] = port
+        else:
+            runs.append([port, port])
+    return ",".join(str(first) if first == last else f"{first}-{last}" for first, last in runs)
+
+
 def probe_port(ip: str, port: int, timeout: float) -> Optional[float]:
     """TCP 접속을 한 번 시도한다. 열려 있으면 응답시간(ms), 아니면 None."""
     started = time.perf_counter()
@@ -69,6 +112,8 @@ class ScanJob:
         self.scope = scope
         self.engine = "connect"  # "nmap" 이면 nmap 으로 실행한 작업
         self.ports = list(ports)
+        # 직접 입력한 포트. 미리 정해 둔 범위면 None.
+        self.port_spec = format_ports(self.ports) if scope == config.CUSTOM_SCOPE else None
         self.status = RUNNING
         self.done = 0
         self.open: List[dict] = []
@@ -91,6 +136,7 @@ class ScanJob:
                 "ip": self.ip,
                 "ip_class": self.ip_class,
                 "scope": self.scope,
+                "port_spec": self.port_spec,
                 "engine": self.engine,
                 "origin": "active",
                 "cached": False,
@@ -146,11 +192,22 @@ class ScanManager:
         self._lock = threading.Lock()
 
     # ── 공개 API ──────────────────────────────────────────────────────
-    def start(self, ip: object, scope: str, on_start: Optional[Callable[[dict], None]] = None) -> ScanJob:
+    def max_seconds(self, count: int) -> int:
+        """모든 포트가 응답하지 않을 때 걸리는 시간(초) 어림. 배너 수집 시간은 넣지 않는다."""
+        return math.ceil(math.ceil(count / self.max_workers) * self.connect_timeout)
+
+    def start(
+        self,
+        ip: object,
+        scope: str,
+        on_start: Optional[Callable[[dict], None]] = None,
+        ports: object = None,
+    ) -> ScanJob:
         """스캔 작업을 만들고 백그라운드 스레드에서 시작한다.
 
         잘못된 IP는 ValueError, 거부 대상은 ScanRefused, 모르는 범위는 UnknownScope,
-        이미 진행 중이면 ScanBusy.
+        이미 진행 중이면 ScanBusy. scope 가 "custom" 이면 ports("3306, 8000-8100")의 포트를
+        확인하고, 그 입력이 잘못됐으면 BadPorts.
 
         on_start 는 작업이 등록된 뒤, 스캔 스레드가 돌기 전에 그 시점의 snapshot() 으로 한 번 불린다.
         시작 기록을 여기서 남겨야 금방 끝나는 스캔에서도 "시작 → 끝" 순서가 뒤집히지 않는다.
@@ -159,7 +216,11 @@ class ScanManager:
         ip_class = security.classify_ip(ip_text)
         if ip_class == "reserved" and not self._allow_reserved:
             raise ScanRefused("reserved_ip")
-        if not isinstance(scope, str) or scope not in self.scopes:
+        if scope == config.CUSTOM_SCOPE:
+            targets: Sequence[int] = parse_ports(ports)
+        elif isinstance(scope, str) and scope in self.scopes:
+            targets = self.scopes[scope]
+        else:
             raise UnknownScope(str(scope)[:40])
 
         with self._lock:
@@ -167,7 +228,7 @@ class ScanManager:
             for existing in self._jobs.values():
                 if existing.status == RUNNING:
                     raise ScanBusy(existing.id)
-            job = ScanJob(ip_text, ip_class, scope, self.scopes[scope])
+            job = ScanJob(ip_text, ip_class, scope, targets)
             if scope == config.NMAP_SCOPE and self._nmap_path:
                 job.engine = "nmap"
             self._jobs[job.id] = job

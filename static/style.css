@@ -817,6 +817,17 @@ th[aria-sort="descending"] .sort-indicator::after {
   font: inherit;
 }
 
+.querybar .scan-ports {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.modal-scope {
+  max-height: 8rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
 .querybar {
   flex-wrap: wrap;
   align-items: center;

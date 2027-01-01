@@ -165,6 +165,11 @@ def create_app(
                     {"name": name, "label": config.SCAN_SCOPE_LABELS.get(name, name), "ports": len(ports)}
                     for name, ports in scans.scopes.items()
                 ],
+                # 포트 직접 입력 (단일 능동 스캔 전용). 전체 포트는 1-65535 로 적는다.
+                "custom_scan": {
+                    "name": config.CUSTOM_SCOPE,
+                    "label": config.SCAN_SCOPE_LABELS[config.CUSTOM_SCOPE],
+                },
                 "batch": {"max_ips": config.BATCH_MAX_IPS, "passive_only": True},
                 # 대량 포트 스캔 (Go 엔진). 엔진 경로는 내보내지 않는다.
                 "bulk_scan": {
@@ -284,6 +289,7 @@ def create_app(
         """IP를 검증·분류만 한다. 외부로는 아무것도 보내지 않는다.
 
         능동 스캔 확인 모달을 띄우기 전에 입력 오류와 내부망·예약 대역 여부를 알려 주는 용도.
+        ports 를 함께 보내면 직접 입력한 포트도 검사해 개수와 최대 소요 시간을 알려 준다.
         """
         body = request.get_json(silent=True)
         raw = body.get("ip") if isinstance(body, dict) else None
@@ -291,7 +297,18 @@ def create_app(
             ip = security.parse_ip(raw.strip() if isinstance(raw, str) else raw)
         except ValueError:
             return reject(400, "올바른 IP 주소가 아님 (호스트명·URL·포트·대역은 입력할 수 없음)")
-        return jsonify({"ok": True, "ip": ip, "ip_class": security.classify_ip(ip)})
+        response = {"ok": True, "ip": ip, "ip_class": security.classify_ip(ip)}
+        if "ports" in body:
+            try:
+                ports = portscan.parse_ports(body["ports"])
+            except portscan.BadPorts as error:
+                return reject(400, str(error))
+            response["ports"] = {
+                "spec": portscan.format_ports(ports),
+                "count": len(ports),
+                "max_seconds": scans.max_seconds(len(ports)),
+            }
+        return jsonify(response)
 
     @app.post("/api/source/<name>")
     def api_source(name):
@@ -350,9 +367,11 @@ def create_app(
                 started.append(snapshot)
                 audit.scan_start(snapshot)
 
-            job = scans.start(raw.strip() if isinstance(raw, str) else raw, body.get("scope"), on_start=on_start)
+            job = scans.start(raw.strip() if isinstance(raw, str) else raw, body.get("scope"), on_start=on_start, ports=body.get("ports"))
         except portscan.UnknownScope:
-            return reject(400, "알 수 없는 스캔 범위 (" + ", ".join(scans.scopes) + " 중 하나)")
+            return reject(400, "알 수 없는 스캔 범위 (" + ", ".join([*scans.scopes, config.CUSTOM_SCOPE]) + " 중 하나)")
+        except portscan.BadPorts as error:
+            return reject(400, str(error))
         except portscan.ScanRefused:
             return reject(400, "루프백·링크로컬·멀티캐스트·예약 대역은 스캔할 수 없음")
         except portscan.ScanBusy as busy:

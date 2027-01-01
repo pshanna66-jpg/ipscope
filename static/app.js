@@ -338,9 +338,11 @@ function loadConfig() {
       const select = $("scan-scope");
       const chosen = select.value;
       select.replaceChildren(
-        ...(body.scan_scopes || []).map((scope) => h("option", { value: scope.name }, `${scope.label} (${scope.ports}개 포트)`))
+        ...(body.scan_scopes || []).map((scope) => h("option", { value: scope.name }, `${scope.label} (${scope.ports}개 포트)`)),
+        ...(body.custom_scan ? [h("option", { value: body.custom_scan.name }, `포트 ${body.custom_scan.label}`)] : [])
       );
-      if (chosen && (body.scan_scopes || []).some((scope) => scope.name === chosen)) select.value = chosen;
+      if (chosen && [...(body.scan_scopes || []), body.custom_scan].some((scope) => scope && scope.name === chosen)) select.value = chosen;
+      syncMode();
       setStatus("서버 연결됨", "ok");
     } else if (status !== 0) {
       // 서버는 답했지만 이 페이지를 받아 주지 않는다 (앱을 다시 켜서 세션 토큰이 바뀐 경우 등).
@@ -497,7 +499,7 @@ function renderWelcome() {
       : boardRow("cache", "캐시", "저장해 둔 결과 재사용", "off", "꺼짐", ["매번 새로 조회합니다"]),
     nmap
       ? boardRow("nmap", "nmap", "전체 포트 능동 스캔", "on", "사용 가능", ["능동 스캔 범위에서 고를 수 있습니다"])
-      : boardRow("nmap", "nmap", "전체 포트 능동 스캔", "off", "사용 불가", ["nmap을 찾지 못함 — 기본 포트 스캔만 가능합니다"]),
+      : boardRow("nmap", "nmap", "전체 포트 능동 스캔", "off", "사용 불가", ["nmap을 찾지 못함 — 전체 포트는 포트 직접 입력에 1-65535를 적어 스캔할 수 있습니다"]),
     // 서버의 Python 이 TLS 1.3 을 못 쓸 때만 나오는 경고 줄
     config.tls13 === false
       ? boardRow("tls13", "TLS 1.3", "능동 스캔의 인증서 수집", "empty", "미지원", [
@@ -907,7 +909,12 @@ function scanPorts() {
   return state.scan && Array.isArray(state.scan.ports) ? state.scan.ports : [];
 }
 
+function isCustomScope(name) {
+  return Boolean(state.config && state.config.custom_scan && state.config.custom_scan.name === name);
+}
+
 function scopeInfo(name) {
+  if (isCustomScope(name)) return state.config.custom_scan;
   return (state.config.scan_scopes || []).find((scope) => scope.name === name) || { name, label: name, ports: 0 };
 }
 
@@ -1780,7 +1787,7 @@ function fetchSource(seq, name, ip, refresh) {
   });
 }
 
-// scan: null 이면 패시브만, { scope } 이면 확인 모달을 거친 능동 스캔을 함께 실행한다.
+// scan: null 이면 패시브만, { scope, ports } 이면 (ports 는 포트를 직접 입력했을 때만) 확인 모달을 거친 능동 스캔을 함께 실행한다.
 function startLookup(ip, scan, options) {
   const opts = options || {};
   if (!opts.fromAddress) writeAddress([ip]);
@@ -1800,7 +1807,7 @@ function startLookup(ip, scan, options) {
     ip_class: opts.ipClass || null,
     looked_up_at: new Date().toISOString(),
     active_scan: scan
-      ? { performed: true, scope: scan.scope, scanned_at: new Date().toISOString() }
+      ? { performed: true, scope: scan.scope, ...(scan.ports ? { ports: scan.ports } : {}), scanned_at: new Date().toISOString() }
       : { performed: false },
     sources: {},
   };
@@ -1813,7 +1820,7 @@ function startLookup(ip, scan, options) {
 
   // 소스마다 따로 요청하고, 도착하는 대로 해당 카드를 채운다.
   for (const name of names) fetchSource(seq, name, ip, false);
-  if (scan) startScan(seq, ip, scan.scope);
+  if (scan) startScan(seq, ip, scan);
 }
 
 // "새로 조회": 캐시에서 온 패시브 소스만 캐시를 건너뛰고 다시 받아 온다.
@@ -2493,8 +2500,8 @@ function batchResults() {
 }
 
 // ── 능동 스캔: 작업 생성 → 폴링 → 완료 ───────────────────────────────
-async function startScan(seq, ip, scope) {
-  const { status, body } = await api("/api/scan", { method: "POST", body: { ip, scope, confirm: true } });
+async function startScan(seq, ip, scan) {
+  const { status, body } = await api("/api/scan", { method: "POST", body: { ip, scope: scan.scope, ...(scan.ports ? { ports: scan.ports } : {}), confirm: true } });
   if (seq !== state.seq) return;
   if (status !== 202) {
     finishScan(seq, { error: body.error || `HTTP ${status}` });
@@ -2540,6 +2547,7 @@ function finishScan(seq, snapshot) {
       ok: snapshot.status !== "error",
       status: snapshot.status,
       scope: snapshot.scope,
+      ...(snapshot.port_spec ? { port_spec: snapshot.port_spec } : {}),
       progress: snapshot.progress,
       started_at: snapshot.started_at,
       fetched_at: snapshot.finished_at,
@@ -2568,6 +2576,7 @@ async function cancelScan() {
 function syncMode() {
   const active = $("active-toggle").checked;
   $("scan-scope").hidden = !active;
+  $("scan-ports").hidden = !active || !isCustomScope($("scan-scope").value);
   const badge = $("mode-badge");
   badge.textContent = active ? "능동 스캔 포함" : "패시브 전용";
   badge.className = active ? "badge badge-mode badge-mode-active" : "badge badge-mode";
@@ -2582,11 +2591,17 @@ function resetMode() {
   syncMode();
 }
 
-function openModal(ip, ipClass, scopeName) {
+// ports: 포트를 직접 입력했을 때 서버가 정리해 준 { spec, count, max_seconds }. 아니면 생략.
+function openModal(ip, ipClass, scopeName, ports) {
   const scope = scopeInfo(scopeName);
-  state.modalRequest = { ip, ipClass, scope: scopeName };
+  state.modalRequest = { ip, ipClass, scope: scopeName, ports: ports ? ports.spec : null };
   $("modal-target").textContent = ip;
-  $("modal-scope").textContent = `${scope.label} (${scope.ports}개 포트)`;
+  $("modal-scope").textContent = ports ? `${ports.spec.replace(/,/g, ", ")} (${ports.count}개 포트)` : `${scope.label} (${scope.ports}개 포트)`;
+  const slow = Boolean(ports && ports.max_seconds >= 60);
+  $("modal-slow").hidden = !slow;
+  $("modal-slow").textContent = slow
+    ? `포트가 많아 오래 걸릴 수 있습니다. 대상이 응답하지 않으면 약 ${Math.ceil(ports.max_seconds / 60)}분 걸리고, 대상 서버에 접속 기록이 많이 남습니다.`
+    : "";
   $("modal-internal").hidden = ipClass !== "private";
   $("modal-nmap").hidden = scopeName !== "nmap_all";
   $("scan-modal").hidden = false;
@@ -2634,8 +2649,10 @@ async function submitTokens(tokens, opts) {
   }
 
   // 능동 스캔: 먼저 입력을 검증·분류한 뒤 확인 모달을 띄운다. 이 단계에서는 외부로 아무것도 나가지 않는다.
+  const scopeName = $("scan-scope").value;
+  const custom = isCustomScope(scopeName);
   setBusy(true);
-  const { status, body } = await api("/api/classify", { method: "POST", body: { ip } });
+  const { status, body } = await api("/api/classify", { method: "POST", body: custom ? { ip, ports: $("scan-ports").value } : { ip } });
   setBusy(false);
   if (status !== 200) {
     $("results").hidden = true;
@@ -2647,7 +2664,7 @@ async function submitTokens(tokens, opts) {
     startLookup(body.ip, null, { scanRefused: true, ipClass: body.ip_class });
     return;
   }
-  openModal(body.ip, body.ip_class, $("scan-scope").value);
+  openModal(body.ip, body.ip_class, scopeName, body.ports);
 }
 
 // ── 내보내기 (브라우저에서 생성, 서버 왕복 없음) ─────────────────────
@@ -2707,7 +2724,9 @@ function csvLines(result, lines) {
     if (name === "portscan" && Array.isArray(item.data)) {
       // 포트별로 묶어서 적는다: port:443.tls.sha256 처럼.
       const status = item.status || (item.ok ? "ok" : "error");
-      rows.push(["scope", item.scope], ["probed", item.progress ? `${item.progress.done}/${item.progress.total}` : ""]);
+      rows.push(["scope", item.scope]);
+      if (item.port_spec) rows.push(["port_spec", item.port_spec]);
+      rows.push(["probed", item.progress ? `${item.progress.done}/${item.progress.total}` : ""]);
       for (const entry of item.data) {
         const { port, ...rest } = entry;
         rows.push([`port:${port}`, "open"]);
@@ -2760,6 +2779,10 @@ $("lookup-form").addEventListener("submit", (event) => {
 });
 
 $("active-toggle").addEventListener("change", syncMode);
+$("scan-scope").addEventListener("change", () => {
+  syncMode();
+  if (!$("scan-ports").hidden) $("scan-ports").focus();
+});
 window.addEventListener("pageshow", resetMode); // 뒤로 가기로 복원된 페이지에서도 꺼 둔다
 resetMode();
 
@@ -2805,7 +2828,7 @@ $("modal-cancel").addEventListener("click", closeModal);
 $("modal-confirm").addEventListener("click", () => {
   const request = state.modalRequest;
   closeModal();
-  if (request) startLookup(request.ip, { scope: request.scope }, { ipClass: request.ipClass });
+  if (request) startLookup(request.ip, { scope: request.scope, ports: request.ports }, { ipClass: request.ipClass });
 });
 $("scan-modal").addEventListener("click", (event) => {
   if (event.target === $("scan-modal")) closeModal(); // 바깥을 누르면 취소
